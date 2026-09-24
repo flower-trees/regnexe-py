@@ -1,0 +1,77 @@
+[
+  {
+    "event": "AGENT_STARTED",
+    "name": "RegnexeAgent"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": ""
+  },
+  {
+    "event": "TOOL_CALLED",
+    "name": "estimator",
+    "capability_type": "subagent"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": ""
+  },
+  {
+    "event": "TOOL_CALLED",
+    "name": "estimate_cost",
+    "capability_type": null,
+    "nested_under": {
+      "type": "subagent",
+      "name": "estimator"
+    }
+  },
+  {
+    "event": "TOOL_RESULT",
+    "name": "estimate_cost",
+    "capability_type": null,
+    "nested_under": {
+      "type": "subagent",
+      "name": "estimator"
+    },
+    "output": "3 days: 1200 CNY"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": "3 days: 1200 CNY"
+  },
+  {
+    "event": "TOOL_RESULT",
+    "name": "estimator",
+    "capability_type": "subagent",
+    "output": "3 days: 1200 CNY"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": "Total is 1200 CNY."
+  },
+  {
+    "event": "AGENT_COMPLETED",
+    "name": "RegnexeAgent",
+    "status": "completed"
+  }
+]

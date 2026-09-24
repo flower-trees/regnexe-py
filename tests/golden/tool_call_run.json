@@ -1,0 +1,40 @@
+[
+  {
+    "event": "AGENT_STARTED",
+    "name": "RegnexeAgent"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": ""
+  },
+  {
+    "event": "TOOL_CALLED",
+    "name": "get_weather",
+    "capability_type": "mcp_tool"
+  },
+  {
+    "event": "TOOL_RESULT",
+    "name": "get_weather",
+    "capability_type": "mcp_tool",
+    "output": "Beijing: sunny, 25C"
+  },
+  {
+    "event": "LLM_START",
+    "name": "ScriptedChatModel"
+  },
+  {
+    "event": "LLM_END",
+    "name": "ScriptedChatModel",
+    "text": "Beijing is sunny."
+  },
+  {
+    "event": "AGENT_COMPLETED",
+    "name": "RegnexeAgent",
+    "status": "completed"
+  }
+]
