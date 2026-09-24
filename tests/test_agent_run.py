@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from langchain_core.tools import StructuredTool
+
 from regnexe import RegnexeAgentBuilder, agent_tool, plugin
 from tests.conftest import ScriptedChatModel, ai, tool_call
 
@@ -94,8 +97,6 @@ async def test_model_error_becomes_error_result(recorder):
 
 
 async def test_subagent_with_private_tool_events(recorder, check_golden):
-    from langchain_core.tools import StructuredTool
-
     estimate = StructuredTool.from_function(
         func=lambda days: f"{days} days: 1200 CNY", name="estimate_cost",
         description="Estimate total cost of a trip",
@@ -135,3 +136,47 @@ async def test_subagent_with_private_tool_events(recorder, check_golden):
     assert inner[0][2]["nested_under"] == {"type": "subagent", "name": "estimator"}
 
     check_golden("subagent_run", recorder.trace())
+
+
+# ---------------------------------------------------------------- sync wrappers
+
+
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+def test_sync_invoke_works_repeatedly_without_deprecation_warnings():
+    agent = RegnexeAgentBuilder().with_model(
+        ScriptedChatModel(responses=[ai("first"), ai("second")])
+    ).build()
+
+    assert agent.invoke("one", session_id="sync").final_text == "first"
+    assert agent.invoke("two", session_id="sync").final_text == "second"
+
+
+def test_sync_resume_after_interrupt():
+    sent: list[str] = []
+    send = StructuredTool.from_function(
+        func=lambda to: sent.append(to) or f"sent to {to}", name="send_email",
+        description="Send an email",
+    )
+    agent = (
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[
+            ai("", tool_call("send_email", {"to": "bob"}, "c1")),
+            ai("Done."),
+        ]))
+        .with_tool(send)
+        .with_interrupt_on({"send_email": True})
+        .build()
+    )
+
+    assert agent.invoke("mail bob", session_id="sync-hitl").status == "interrupted"
+    done = agent.resume([{"type": "approve"}], session_id="sync-hitl")
+
+    assert done.status == "completed"
+    assert sent == ["bob"]
+
+
+async def test_sync_invoke_inside_running_loop_fails_fast():
+    agent = RegnexeAgentBuilder().with_model(ScriptedChatModel(responses=[ai("x")])).build()
+
+    with pytest.raises(RuntimeError, match="running event loop"):
+        agent.invoke("hi")

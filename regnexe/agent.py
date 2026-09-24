@@ -27,6 +27,25 @@ _CAPABILITY_TYPE_LABELS: dict[CapabilityType, str] = {
 }
 
 
+def _run_sync(coro: Any) -> Any:
+    """Run a coroutine to completion from synchronous code.
+
+    Uses a fresh event loop per call (``asyncio.run``) instead of the deprecated
+    ``asyncio.get_event_loop()``, which warns on Python 3.12+ and raises on 3.14 when no
+    loop is set. Refuses to run inside an already-running loop, where blocking would
+    deadlock -- callers there should ``await`` the async variant instead.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    coro.close()
+    raise RuntimeError(
+        "Synchronous invoke()/resume()/cancel() cannot be used inside a running event loop; "
+        "await ainvoke()/aresume()/acancel() instead."
+    )
+
+
 class RegnexeAgent:
     """Agent orchestrator that wraps deepagents' create_deep_agent.
 
@@ -87,8 +106,7 @@ class RegnexeAgent:
         session_id: str = "default",
     ) -> AgentResult:
         """Synchronous wrapper around :meth:`ainvoke`."""
-        import asyncio
-        return asyncio.get_event_loop().run_until_complete(
+        return _run_sync(
             self.ainvoke(goal, app_id=app_id, user_id=user_id, session_id=session_id)
         )
 
@@ -128,8 +146,7 @@ class RegnexeAgent:
         session_id: str = "default",
     ) -> AgentResult:
         """Synchronous wrapper around :meth:`aresume`."""
-        import asyncio
-        return asyncio.get_event_loop().run_until_complete(
+        return _run_sync(
             self.aresume(decisions, app_id=app_id, user_id=user_id, session_id=session_id)
         )
 
@@ -167,8 +184,7 @@ class RegnexeAgent:
         session_id: str = "default",
     ) -> bool:
         """Synchronous wrapper around :meth:`acancel`."""
-        import asyncio
-        return asyncio.get_event_loop().run_until_complete(
+        return _run_sync(
             self.acancel(app_id=app_id, user_id=user_id, session_id=session_id)
         )
 
