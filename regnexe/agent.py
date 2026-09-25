@@ -10,10 +10,13 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
 from regnexe.event.listener import AgentEventListener
-from regnexe.market.simple_marketplace import SimpleMarketplace
-from regnexe.plugin.enums import CapabilityType
+from regnexe.llm.model_provider import resolve_sub_agent_model
+from regnexe.marketplace.capability import CapabilityDescriptor, CapabilityType
+from regnexe.marketplace.loader.skill_loader import read_skill_instructions
+from regnexe.marketplace.marketplace import Marketplace
 from regnexe.result import AgentResult
 from regnexe.session.session_key import SessionKey
+from regnexe.skill_runtime import SkillWiring, wire_skills
 
 if TYPE_CHECKING:
     pass
@@ -50,17 +53,18 @@ class RegnexeAgent:
     """Agent orchestrator that wraps deepagents' create_deep_agent.
 
     Call :meth:`ainvoke` (async) or :meth:`invoke` (sync wrapper) to run a task.
-    The underlying deepagents graph is created lazily on the first invocation and
-    cached for subsequent calls (since v1 marketplace search always returns all
-    capabilities).
+    The underlying deepagents graph is compiled when the agent is built and cached; it is
+    rebuilt when the marketplace changes (a plugin is installed, uninstalled, enabled or
+    disabled).
     """
 
     def __init__(
         self,
         model: BaseChatModel,
-        marketplace: SimpleMarketplace,
+        marketplace: Marketplace,
         checkpointer: Any,
         store: Any | None,
+        backend: Any | None,
         listener: AgentEventListener | None,
         interrupt_on: dict[str, Any] | None,
         system_prompt: str | None,
@@ -70,14 +74,24 @@ class RegnexeAgent:
         self._marketplace = marketplace
         self._checkpointer = checkpointer
         self._store = store
+        self._backend = backend
         self._listener = listener
         self._interrupt_on = interrupt_on
         self._system_prompt = system_prompt
         self._middleware = middleware
         self._session_key = SessionKey()
         self._deep_agent: Any = None   # lazy-compiled deepagents graph
+        self._built_version: int = -1  # marketplace.version the graph was built against
+        self._wiring: SkillWiring = SkillWiring()
         self._running_tasks: dict[str, asyncio.Task] = {}
         self._capability_types: dict[str, CapabilityType] = {}   # name -> type, for event labeling
+        # Fail fast on a skills/backend mismatch instead of at the first invocation.
+        self._get_or_create_agent()
+
+    @property
+    def marketplace(self) -> Marketplace:
+        """Read-only access for callers that list or look up capabilities."""
+        return self._marketplace
 
     # ------------------------------------------------------------------ public
 
@@ -94,7 +108,7 @@ class RegnexeAgent:
         return await self._run_graph(
             deep_agent,
             thread_id=thread_id,
-            input_={"messages": [HumanMessage(content=goal)]},
+            input_=self._graph_input(HumanMessage(content=goal)),
             log_goal=goal,
         )
 
@@ -188,6 +202,82 @@ class RegnexeAgent:
             self.acancel(app_id=app_id, user_id=user_id, session_id=session_id)
         )
 
+    async def aexecute_skill(
+        self,
+        skill: str,
+        args: str = "",
+        app_id: str = "default",
+        user_id: str = "default",
+        session_id: str = "default",
+        display_goal: str | None = None,
+    ) -> AgentResult:
+        """Invoke a skill directly, e.g. for a CLI ``/skill-name args`` command.
+
+        Like Claude Code, this expands the skill's instructions into the current turn: the
+        main agent -- same session, same tools -- runs it, rather than a separate executor.
+        The model is told the skill's directory, so bundled ``scripts/`` and ``references/``
+        resolve (running scripts needs a shell-capable backend).
+
+        Args:
+            skill: capability id, or the skill's name when that is unambiguous.
+            args: free-form text handed to the skill as the user's request.
+            display_goal: how the turn is shown in logs (default ``"/<name> <args>"``).
+
+        Raises:
+            ValueError: unknown skill, not a skill, or an ambiguous name.
+        """
+        cap = self._find_skill(skill)
+        spec = cap.skill
+        thread_id = self._session_key.to_thread_id(app_id, user_id, session_id)
+        goal = display_goal or f"/{spec.name} {args}".strip()
+
+        lines = [f'The user invoked the skill "{spec.name}" directly. Follow its instructions for this request.']
+        if spec.path:
+            lines.append(f"Skill directory: {spec.path} (relative paths in the instructions resolve against it)")
+        lines += [
+            "", "<skill-instructions>", read_skill_instructions(spec), "</skill-instructions>",
+            "", f"Request: {args.strip() or '(no arguments)'}",
+        ]
+        message = HumanMessage(content="\n".join(lines), additional_kwargs={"display_goal": goal})
+
+        return await self._run_graph(
+            self._get_or_create_agent(),
+            thread_id=thread_id,
+            input_=self._graph_input(message),
+            log_goal=goal,
+        )
+
+    def execute_skill(
+        self,
+        skill: str,
+        args: str = "",
+        app_id: str = "default",
+        user_id: str = "default",
+        session_id: str = "default",
+        display_goal: str | None = None,
+    ) -> AgentResult:
+        """Synchronous wrapper around :meth:`aexecute_skill`."""
+        return _run_sync(self.aexecute_skill(
+            skill, args, app_id=app_id, user_id=user_id, session_id=session_id, display_goal=display_goal,
+        ))
+
+    def _find_skill(self, ref: str) -> CapabilityDescriptor:
+        cap = self._marketplace.find(ref)
+        if cap is None:
+            by_name = [
+                c for c in self._marketplace.search("")
+                if c.type == CapabilityType.SKILL and c.skill is not None and ref in (c.skill.name, c.name)
+            ]
+            if len(by_name) > 1:
+                ids = ", ".join(c.capability_id for c in by_name)
+                raise ValueError(f"Ambiguous skill name {ref!r}; use a capability id: {ids}")
+            cap = by_name[0] if by_name else None
+        if cap is None:
+            raise ValueError(f"Unknown skill: {ref!r}")
+        if cap.type != CapabilityType.SKILL or cap.skill is None:
+            raise ValueError(f"Not a skill capability: {ref!r}")
+        return cap
+
     # ------------------------------------------------------------------ internals
 
     async def _run_graph(
@@ -251,24 +341,33 @@ class RegnexeAgent:
         )
 
     def _get_or_create_agent(self) -> Any:
-        """Build the deepagents graph on first call; reuse on subsequent calls."""
-        if self._deep_agent is None:
+        """Build the deepagents graph on first call; rebuild when the marketplace changed."""
+        version = getattr(self._marketplace, "version", None)
+        if self._deep_agent is None or (version is not None and version != self._built_version):
             self._deep_agent = self._build_deep_agent(self._system_prompt)
+            self._built_version = version if version is not None else 0
         return self._deep_agent
 
     def _build_deep_agent(self, system_prompt: str | None) -> Any:
         from deepagents import create_deep_agent
 
         descriptors = self._marketplace.search("")
-        descriptors = self._resolve_skill_agent_tools(descriptors)
-        tools, skill_paths, subagents = self._marketplace.split_by_type(descriptors)
+        tools = [d.tool for d in descriptors if d.type == CapabilityType.MCP_TOOL and d.tool is not None]
+        subagents = [
+            self._prepare_subagent(d, descriptors)
+            for d in descriptors if d.type == CapabilityType.SUB_AGENT and d.sub_agent is not None
+        ]
+        skills = [d for d in descriptors if d.type == CapabilityType.SKILL and d.skill is not None]
+        self._warn_duplicate_skill_names(skills)
+        self._wiring = wire_skills(skills, self._backend)
         self._capability_types = self._build_capability_type_map(descriptors)
 
         kwargs: dict[str, Any] = dict(
             model=self._model,
             tools=tools or None,
-            skills=skill_paths or None,
+            skills=self._wiring.sources or None,
             subagents=subagents or None,
+            backend=self._wiring.backend,
             system_prompt=system_prompt,
             checkpointer=self._checkpointer,
             store=self._store,
@@ -280,6 +379,30 @@ class RegnexeAgent:
         return create_deep_agent(**{k: v for k, v in kwargs.items() if v is not None})
 
     @staticmethod
+    def _warn_duplicate_skill_names(skills: list[CapabilityDescriptor]) -> None:
+        """deepagents resolves two skills of the same name by letting the last one win,
+        silently hiding the other -- make that visible."""
+        import logging
+
+        seen: dict[str, str] = {}
+        for cap in skills:
+            name = cap.skill.name
+            if name in seen:
+                logging.getLogger("regnexe.marketplace").warning(
+                    "Skills %r and %r share the name %r; the agent runtime lists only the later one.",
+                    seen[name], cap.capability_id, name,
+                )
+            seen[name] = cap.capability_id
+
+    def _graph_input(self, message: HumanMessage) -> dict[str, Any]:
+        """Graph input for one turn; carries the virtual skill files so code-defined skills
+        are readable (idempotent -- state already holds them after the first turn)."""
+        graph_input: dict[str, Any] = {"messages": [message]}
+        if self._wiring.files:
+            graph_input["files"] = dict(self._wiring.files)
+        return graph_input
+
+    @staticmethod
     def _build_capability_type_map(descriptors: list[Any]) -> dict[str, CapabilityType]:
         """Map the name each capability is *invoked* by (deepagents tool/subagent_type
         name) to its registered CapabilityType, for labeling TOOL_CALLED/TOOL_RESULT
@@ -289,7 +412,7 @@ class RegnexeAgent:
         for desc in descriptors:
             if desc.type == CapabilityType.MCP_TOOL and desc.tool is not None:
                 capability_types[desc.tool.name] = desc.type
-            elif desc.sub_agent is not None:
+            elif desc.type == CapabilityType.SUB_AGENT and desc.sub_agent is not None:
                 capability_types[desc.sub_agent.get("name", desc.name)] = desc.type
         return capability_types
 
@@ -297,34 +420,28 @@ class RegnexeAgent:
         cap_type = self._capability_types.get(name)
         return _CAPABILITY_TYPE_LABELS.get(cap_type) if cap_type else None
 
-    def _resolve_skill_agent_tools(
-        self, descriptors: list[Any]
-    ) -> list[Any]:
-        """For SKILL-type sub_agents, resolve string tool IDs to actual BaseTool objects."""
-        result = []
-        for desc in descriptors:
-            if (
-                desc.type == CapabilityType.SKILL
-                and desc.sub_agent is not None
-                and desc.skill_path is None
-            ):
-                tool_ids: list[str] = desc.sub_agent.get("tools", [])
-                if tool_ids and isinstance(tool_ids[0], str):
-                    resolved = []
-                    for tid in tool_ids:
-                        try:
-                            resolved.append(self._marketplace.resolve(tid).tool)
-                        except KeyError:
-                            raise ValueError(
-                                f"Skill agent tool ID {tid!r} not found in marketplace. "
-                                "Register it with with_plugin() or with_tool() first."
-                            )
-                    import dataclasses
-                    desc = dataclasses.replace(
-                        desc, sub_agent={**desc.sub_agent, "tools": resolved}
-                    )
-            result.append(desc)
-        return result
+    def _prepare_subagent(self, desc: CapabilityDescriptor, descriptors: list[CapabilityDescriptor]) -> Any:
+        """Resolve a sub-agent's ``model`` ("vendor:model" string) and any str ``tools``
+        (names of marketplace tools to share) into what deepagents expects."""
+        spec = resolve_sub_agent_model(desc.sub_agent)
+        tool_refs = spec.get("tools") or []
+        if any(isinstance(t, str) for t in tool_refs):
+            spec = {**spec, "tools": [
+                self._resolve_tool_ref(t, desc, descriptors) if isinstance(t, str) else t
+                for t in tool_refs
+            ]}
+        return spec
+
+    @staticmethod
+    def _resolve_tool_ref(ref: str, owner: CapabilityDescriptor, descriptors: list[CapabilityDescriptor]) -> Any:
+        """A tool named by capability id (``plugin.tool``) or by tool name."""
+        for d in descriptors:
+            if d.type == CapabilityType.MCP_TOOL and d.tool is not None and ref in (d.capability_id, d.tool.name):
+                return d.tool
+        raise ValueError(
+            f"Sub-agent {owner.capability_id!r}: tool {ref!r} not found in the marketplace. "
+            "Register it with with_plugin() or with_tool() first."
+        )
 
     async def _dispatch(self, event: dict[str, Any], in_flight: dict[str, dict[str, str]]) -> None:
         if not self._listener:

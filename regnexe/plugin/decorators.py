@@ -10,7 +10,13 @@ _SKILL_META_ATTR = "__regnexe_skill__"
 _SUBAGENT_META_ATTR = "__regnexe_subagent__"
 
 
-def plugin(id: str, name: str, description: str = ""):
+def plugin(
+    id: str,
+    name: str = "",
+    description: str = "",
+    version: str = "1.0",
+    tags: list[str] | None = None,
+):
     """Class decorator that marks a class as a regnexe plugin.
 
     Usage::
@@ -21,7 +27,10 @@ def plugin(id: str, name: str, description: str = ""):
             def get_weather(self, city: str) -> str: ...
     """
     def decorator(cls):
-        setattr(cls, _PLUGIN_META_ATTR, {"id": id, "name": name, "description": description})
+        setattr(cls, _PLUGIN_META_ATTR, {
+            "id": id, "name": name, "description": description,
+            "version": version, "tags": tags or [],
+        })
         return cls
     return decorator
 
@@ -48,9 +57,12 @@ def agent_skill(
 ):
     """Class decorator marking a class as a Skill (mirrors regnexe-agent's @AgentSkill).
 
-    A Skill always inherits the parent agent's model and can only borrow tools already
-    registered in the marketplace, by capability id (``allowed_tools``) -- it never
-    owns private tools, so the decorated class needs no ``@agent_tool`` methods.
+    A Skill runs inside the main agent's own context: ``system_prompt`` becomes the skill's
+    instructions (exposed to the model as a virtual ``SKILL.md``, read on demand), and the
+    skill shares every tool the main agent has. ``allowed_tools`` is informational only, as
+    in Claude Code -- it never restricts anything. A Skill owns no private tools, so the
+    decorated class needs no ``@agent_tool`` methods; use ``@agent_subagent`` when you need
+    an isolated context, a private toolset or a different model.
 
     Usage::
 

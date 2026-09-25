@@ -1,11 +1,3 @@
-from .decorators import agent_tool, plugin
-from .descriptor import CapabilityDescriptor, PluginDescriptor
-from .enums import CapabilityType
+from .decorators import agent_skill, agent_subagent, agent_tool, plugin
 
-__all__ = [
-    "CapabilityType",
-    "CapabilityDescriptor",
-    "PluginDescriptor",
-    "plugin",
-    "agent_tool",
-]
+__all__ = ["plugin", "agent_tool", "agent_skill", "agent_subagent"]

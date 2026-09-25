@@ -27,12 +27,19 @@ class ScriptedChatModel(BaseChatModel):
 
     responses: list[AIMessage]
     _next: int = PrivateAttr(default=0)
+    _bound: list[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def bound_tool_names(self) -> list[str]:
+        """Names of the tools most recently bound to this model (what it can call)."""
+        return list(self._bound)
 
     @property
     def _llm_type(self) -> str:
         return "scripted"
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedChatModel:
+        self._bound = [t["name"] if isinstance(t, dict) else getattr(t, "name", str(t)) for t in tools]
         return self
 
     def _generate(
@@ -92,6 +99,24 @@ class Recorder(AgentEventListener):
                 row["status"] = data.get("status")
             rows.append(row)
         return rows
+
+
+def write_skill(root: Path, dirname: str, name: str | None = None, description: str = "A skill.",
+                body: str = "Do the thing.", extra_frontmatter: str = "") -> Path:
+    """Create ``<root>/<dirname>/SKILL.md`` and return the skill directory."""
+    skill_dir = root / dirname
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    name_line = f"name: {name}\n" if name is not None else ""
+    (skill_dir / "SKILL.md").write_text(
+        f"---\n{name_line}description: {description}\n{extra_frontmatter}---\n{body}\n", encoding="utf-8"
+    )
+    return skill_dir
+
+
+def system_prompt_of(recorder: "Recorder", call: int = 0) -> str:
+    """The system message text sent to the model on its ``call``-th LLM call."""
+    messages = recorder.of("LLM_START")[call][2]["messages"]
+    return " ".join(m["content"] for m in messages if m["role"] == "system")
 
 
 @pytest.fixture

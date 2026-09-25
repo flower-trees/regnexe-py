@@ -6,8 +6,11 @@ from regnexe.event.abstract_listener import AbstractEventListener
 from regnexe.event.console_listener import ConsoleEventListener
 from regnexe.event.listener import AgentEventListener
 from regnexe.llm.vendor import Vendor
+from regnexe.marketplace import SimpleMarketplace, SkillSpec
+from regnexe.marketplace.scope import Scope
 from regnexe.plugin.decorators import agent_skill, agent_subagent, agent_tool, plugin
 from regnexe.result import AgentResult
+from regnexe.skill_runtime import BackendConfigError
 
 __all__ = [
     "RegnexeAgent",
@@ -21,4 +24,8 @@ __all__ = [
     "agent_skill",
     "agent_subagent",
     "AgentResult",
+    "SimpleMarketplace",
+    "SkillSpec",
+    "Scope",
+    "BackendConfigError",
 ]

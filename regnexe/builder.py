@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Self
 
 from langchain_core.language_models import BaseChatModel
@@ -10,8 +11,11 @@ from regnexe.agent import RegnexeAgent
 from regnexe.event.listener import AgentEventListener
 from regnexe.llm.model_provider import ModelProvider
 from regnexe.llm.vendor import Vendor
-from regnexe.market.simple_marketplace import SimpleMarketplace
-from regnexe.plugin.descriptor import PluginDescriptor
+from regnexe.marketplace.capability import SkillSpec
+from regnexe.marketplace.loader.plugin_manager import DefaultPluginManager
+from regnexe.marketplace.plugin import PluginDescriptor
+from regnexe.marketplace.scope import EnabledStateLoader, Scope, ScopedEnabledState, ScopeResolver
+from regnexe.marketplace.simple_marketplace import SimpleMarketplace
 
 
 class RegnexeAgentBuilder:
@@ -26,6 +30,10 @@ class RegnexeAgentBuilder:
             .with_event_listener(ConsoleEventListener())
             .build()
         )
+
+    Capabilities are installed into the marketplace as each ``with_*`` call is made, so the
+    call order is the install order: on an id clash the first registration wins and the later
+    one is skipped with a warning.
     """
 
     def __init__(self) -> None:
@@ -33,6 +41,7 @@ class RegnexeAgentBuilder:
         self._marketplace = SimpleMarketplace()
         self._checkpointer: Any = None
         self._store: Any = None
+        self._backend: Any = None
         self._listener: AgentEventListener | None = None
         self._interrupt_on: dict[str, Any] | None = None
         self._system_prompt: str | None = None
@@ -61,62 +70,118 @@ class RegnexeAgentBuilder:
     def with_marketplace(self, marketplace: SimpleMarketplace) -> Self:
         """Replace the default in-memory marketplace with a custom backing store.
 
-        Must expose the same interface as SimpleMarketplace (install/search/resolve/
-        split_by_type) -- RegnexeAgent's graph construction calls split_by_type()
-        internally, which isn't part of the Marketplace protocol, so the simplest way
-        to swap storage (e.g. a database table) is subclassing SimpleMarketplace and
-        overriding install()/search()/resolve().
+        Any object implementing the :class:`~regnexe.marketplace.Marketplace` protocol works;
+        the simplest way to swap storage (e.g. a database table) is subclassing
+        SimpleMarketplace and overriding ``install()``/``search()``/``find()``. Capabilities
+        registered before this call stay in the old marketplace, so call it first.
         """
         self._marketplace = marketplace
         return self
 
     def with_plugin(self, *plugins: object) -> Self:
-        """Register PluginDescriptor objects or @plugin-decorated class instances."""
+        """Register PluginDescriptor objects or ``@plugin`` / ``@agent_skill`` /
+        ``@agent_subagent`` decorated class instances."""
+        manager = DefaultPluginManager()
         for plugin in plugins:
             if isinstance(plugin, PluginDescriptor):
-                self._marketplace.install(plugin)
+                manager.register_descriptor(plugin)
             else:
-                self._marketplace.install_instance(plugin)
+                manager.register(plugin)
+        self._marketplace.load(manager)
         return self
 
-    def with_directory(self, path: str) -> Self:
-        """Scan a directory for SKILL.md and plugin.yaml capability files."""
-        self._marketplace.install_from_file(path)
-        return self
+    def with_directory(self, *paths: str | Path) -> Self:
+        """Load manifest-based plugins from each directory's subdirectories.
 
-    def with_skill_dir(
-        self,
-        capability_id: str,
-        name: str,
-        description: str,
-        skill_path: str,
-        tags: list[str] | None = None,
-    ) -> Self:
-        """Register a SKILL capability (a directory containing SKILL.md)."""
-        self._marketplace.install_skill(capability_id, name, description, skill_path, tags)
-        return self
-
-    def with_skill(
-        self,
-        capability_id: str,
-        sub_agent: Any,
-        tags: list[str] | None = None,
-        name: str | None = None,
-        description: str | None = None,
-    ) -> Self:
-        """Register a SKILL capability: SubAgent sharing tools from the parent marketplace.
-
-        name/description default to sub_agent["name"] / sub_agent["description"].
-        tools in sub_agent must be str capability IDs already registered in the marketplace.
-        Use with_subagent() for private @tool objects invisible to the main agent.
+        Each subdirectory is one plugin bundle carrying ``plugin.yaml`` or
+        ``.claude-plugin/plugin.json`` plus ``tools/``, ``skills/`` and ``subagents/``.
+        A subdirectory without a manifest is skipped (for bare skills use
+        :meth:`with_skills_directory`).
         """
-        self._marketplace.install_skill_agent(capability_id, sub_agent, tags, name, description)
+        manager = DefaultPluginManager()
+        for path in paths:
+            manager.add_directory(path)
+        self._marketplace.load(manager)
+        return self
+
+    def with_plugin_directory(self, *paths: str | Path) -> Self:
+        """Load already-resolved plugin directories -- each one carries its own manifest.
+
+        Unlike :meth:`with_directory` these are not parents of many plugins; typical use is
+        the ``marketplaces/<name>/cache/<plugin-id>/<hash>/`` paths from
+        :class:`~regnexe.marketplace.loader.PluginCacheInstaller`.
+        """
+        manager = DefaultPluginManager()
+        for path in paths:
+            manager.add_plugin_directory(path)
+        self._marketplace.load(manager)
+        return self
+
+    def with_skills_directory(self, *paths: str | Path) -> Self:
+        """Load manifest-less skills from ``<path>/<name>/SKILL.md`` (read live, never cached).
+
+        Each subdirectory is its own single-skill plugin whose id is the directory name.
+        Skills from disk need a disk-capable backend -- see :meth:`with_backend` /
+        :meth:`with_local_workspace`; ``build()`` raises if none is configured.
+        """
+        manager = DefaultPluginManager()
+        for path in paths:
+            manager.add_skills_directory(path)
+        self._marketplace.load(manager)
+        return self
+
+    def with_enabled_state(
+        self, enabled_yml_by_scope: dict[Scope, str | Path | None], priority_order: list[Scope],
+    ) -> Self:
+        """Apply each scope's ``enabled.yml`` on top of what is installed so far.
+
+        ``priority_order`` runs lowest priority first -- a later scope's key overrides an
+        earlier one's. Keys are ``<plugin-id>@<marketplace-name>``; the marketplace only keys
+        on plugin id, so the ``@...`` suffix is dropped. Call after the plugins are registered
+        (a no-op for plugins not installed yet); scopes mapped to None are skipped.
+        """
+        loader = EnabledStateLoader()
+        layers = [
+            ScopedEnabledState(scope, loader.load(enabled_yml_by_scope[scope]))
+            for scope in priority_order
+            if enabled_yml_by_scope.get(scope) is not None
+        ]
+        for global_id, enabled in ScopeResolver().resolve(layers).items():
+            plugin_id = global_id.rsplit("@", 1)[0] if "@" in global_id else global_id
+            (self._marketplace.enable if enabled else self._marketplace.disable)(plugin_id)
         return self
 
     def with_tool(self, *tools: Any) -> Self:
         """Register one or more pre-built LangChain tools directly as MCP_TOOL capabilities."""
+        manager = DefaultPluginManager()
         for tool in tools:
-            self._marketplace.install_tool(tool)
+            manager.register_tool(tool)
+        self._marketplace.load(manager)
+        return self
+
+    def with_skill(
+        self,
+        name: str,
+        description: str,
+        instructions: str,
+        *,
+        allowed_tools: list[str] | None = None,
+        tags: list[str] | None = None,
+    ) -> Self:
+        """Register a code-defined skill (``capability_id == name``).
+
+        It runs inside the main agent's own context and shares all of its tools -- the model
+        reads ``instructions`` on demand, exactly like a ``SKILL.md`` file. ``allowed_tools``
+        is informational only. For an isolated context, private tools or another model use
+        :meth:`with_subagent`.
+        """
+        manager = DefaultPluginManager()
+        manager.register_skill(
+            SkillSpec(name=name, description=description, instructions=instructions,
+                      allowed_tools=list(allowed_tools or [])),
+            tags,
+        )
+        self._marketplace.load(manager)
         return self
 
     def with_subagent(
@@ -129,10 +194,45 @@ class RegnexeAgentBuilder:
     ) -> Self:
         """Register a SUB_AGENT capability (deepagents SubAgent TypedDict).
 
+        A sub-agent is an isolation boundary: its own context, and ``tools`` may be private
+        @tool objects invisible to the outer agent (or str names of marketplace tools to
+        share). ``model`` may be a ``"vendor:model"`` string or a chat model.
         name/description default to sub_agent["name"] / sub_agent["description"].
-        tools can be private @tool objects invisible to the outer agent.
         """
-        self._marketplace.install_subagent(capability_id, sub_agent, tags, name, description)
+        manager = DefaultPluginManager()
+        manager.register_subagent(capability_id, sub_agent, tags, name, description)
+        self._marketplace.load(manager)
+        return self
+
+    # ------------------------------------------------------------------ backend
+
+    def with_backend(self, backend: Any) -> Self:
+        """Set the deepagents backend the agent's file tools (and skills) operate on.
+
+        The default is deepagents' in-memory ``StateBackend``: no disk access, which is right
+        for server-side agents but cannot see skills stored on disk. Pass a disk-capable
+        backend (``FilesystemBackend(root_dir, virtual_mode=False)``, or ``LocalShellBackend``
+        to also run commands and skill scripts) to enable them.
+
+        Security: a disk backend lets the model read and write local files, and a shell
+        backend lets it run arbitrary commands with your permissions. ``permissions=`` rules
+        do not confine a shell; pair this with :meth:`with_interrupt_on` for approval gates.
+        """
+        self._backend = backend
+        return self
+
+    def with_local_workspace(self, root_dir: str | Path | None = None, *, shell: bool = True) -> Self:
+        """Convenience for a local-disk backend with real paths (``virtual_mode=False``).
+
+        ``shell=True`` (default) uses ``LocalShellBackend``: the agent can also execute
+        commands, which is what lets skills run their bundled ``scripts/``.
+        ``shell=False`` uses ``FilesystemBackend``: files can be read and written but nothing
+        runs. See :meth:`with_backend` for the security implications.
+        """
+        from deepagents.backends import FilesystemBackend, LocalShellBackend
+
+        backend_cls = LocalShellBackend if shell else FilesystemBackend
+        self._backend = backend_cls(root_dir=root_dir, virtual_mode=False)
         return self
 
     # ------------------------------------------------------------------ session / persistence
@@ -195,6 +295,12 @@ class RegnexeAgentBuilder:
     # ------------------------------------------------------------------ build
 
     def build(self) -> RegnexeAgent:
+        """Build the agent.
+
+        Raises:
+            ValueError: no model configured.
+            BackendConfigError: skills registered from disk but no disk-capable backend set.
+        """
         if self._model is None:
             raise ValueError("No model configured. Call with_default_model() or with_model() first.")
 
@@ -208,6 +314,7 @@ class RegnexeAgentBuilder:
             marketplace=self._marketplace,
             checkpointer=checkpointer,
             store=self._store,
+            backend=self._backend,
             listener=self._listener,
             interrupt_on=self._interrupt_on,
             system_prompt=self._system_prompt,
