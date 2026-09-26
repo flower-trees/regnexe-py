@@ -138,6 +138,7 @@ that engine.
 | Register business tools | Manually create and pass tools | `with_tool(...)`, or `@plugin`/`@agent_tool` on a class |
 | Mix tools, skills, sub-agents | Maintain separate lists yourself | Register all capabilities through one builder and marketplace |
 | Bundle mixed capabilities under one id | Build each spec separately | A `PluginDescriptor` of `CapabilityDescriptor`s, one `plugin_id` |
+| Ship skills and plugins as files | Wire backends and skill paths yourself | Manifest plugins, `skills/<name>/SKILL.md`, a content-hashed install cache, per-scope `enabled.yml` |
 | Preserve user/session identity | Design your own thread naming scheme | Use explicit `app_id`, `user_id`, and `session_id` |
 | Reuse prior task outcomes | Build storage and prompt injection yourself | `TaskResultStore` injects recent cross-session task summaries |
 | Observe execution | Consume graph events directly | Attach `AgentEventListener` for structured LLM/tool/agent events |
@@ -156,13 +157,13 @@ A single tool call only goes so far. Two richer capability types compose multi-s
 behavior, and they make opposite tradeoffs on purpose. See
 [`examples/readme/02_skill_vs_subagent.py`](examples/readme/02_skill_vs_subagent.py).
 
-### Skill (`with_skill`) — shares the parent's model and tools
+### Skill (`with_skill`) — instructions the main agent follows itself
 
-A Skill's `sub_agent` dict has no `model` key at all — `install_skill_agent()` raises
-if you try to pass one. A Skill **always inherits the parent agent's model**, and its
-`tools` must be `str` capability ids already registered in the marketplace — it
-borrows, it doesn't own. Use a Skill for a focused, repeatable sub-workflow that should
-stay cheap and stay in lockstep with the main agent's model.
+A Skill is *knowledge plus a workflow*, not a separate agent. Its name and description are
+listed in the system prompt; when a task matches, the model reads the skill's instructions
+(progressive disclosure, on deepagents' native skills mechanism) and then follows them **in
+its own context, with the same model and every tool it already has**. Use a Skill for a
+focused, repeatable workflow that should stay cheap and in lockstep with the main agent.
 
 ```python
 from langchain_core.tools import tool
@@ -174,29 +175,26 @@ def get_weather(city: str) -> str:
     return "Beijing: sunny, 22 C, excellent air quality."
 
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": (
-        "Calls get_weather for the city the user mentions and gives outdoor-activity "
-        "advice based on the current weather. TRIGGER: Use when the user asks whether "
-        "the weather is suitable for an outdoor activity."
-    ),
-    "system_prompt": (
-        "You are an outdoor-activity advisor.\n"
-        "1. Call get_weather for the city the user mentions.\n"
-        "2. Based on the result, give a short, direct go/no-go recommendation."
-    ),
-    "tools": ["get_weather"],   # borrowed by capability id, not owned
-}
-
 agent = (
     RegnexeAgentBuilder()
     .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-    .with_tool(get_weather)                        # the Skill borrows this; must exist first
-    .with_skill("travel.travel_advisor", travel_advisor)
+    .with_tool(get_weather)                        # an ordinary tool
+    .with_skill(
+        "travel_advisor",
+        "Calls get_weather for the city the user mentions and gives outdoor-activity advice. "
+        "TRIGGER: Use when the user asks whether the weather suits an outdoor activity.",
+        "You are an outdoor-activity advisor.\n"
+        "1. Call get_weather for the city the user mentions.\n"
+        "2. Based on the result, give a short, direct go/no-go recommendation.",
+        allowed_tools=["get_weather"],             # informational only -- never a restriction
+    )
     .build()
 )
 ```
+
+`with_skill` needs no disk access: the instructions are exposed to the model as a virtual
+`SKILL.md`. Skills can also live on disk as real `SKILL.md` directories, with bundled
+references and runnable scripts — see [section 4](#4-plugins-and-skills-on-disk).
 
 ### Sub-Agent (`with_subagent`) — owns its own model and private tools
 
@@ -243,9 +241,10 @@ agent = (
 
 | | Skill | Sub-Agent |
 |---|---|---|
-| Model | Always inherits the parent's | Own `BaseChatModel`, or inherit |
-| Tools | Borrowed by capability id (`tools: [str]`) | Private (`tools: [BaseTool]`), invisible outside |
-| Best for | Cheap, repeatable sub-workflows tightly coupled to the main agent | Independent sub-tasks that need isolation or a different model |
+| Runs in | The main agent's own context | Its own isolated context |
+| Model | The main agent's | Own `BaseChatModel` / `"vendor:model"`, or inherit |
+| Tools | Every tool the main agent has (`allowed_tools` is informational) | Private (`tools: [BaseTool]`) and/or shared by name (`tools: ["get_weather"]`) |
+| Best for | Repeatable workflows and domain know-how tightly coupled to the main agent | Independent sub-tasks that need isolation, a private toolset or a different model |
 
 ---
 
@@ -256,21 +255,20 @@ Every loading channel in this README (`with_tool`, `with_skill`, `with_subagent`
 `PluginDescriptor` holding one or more `CapabilityDescriptor`s, installed into a
 `Marketplace`. The most direct way to build one by hand is `PluginDescriptor.builder()`,
 which has `tool(...)`, `skill_config(...)`, and `sub_agent_config(...)` — each wraps
-the raw tool/config dict into a `CapabilityDescriptor` automatically, id'd as
+the raw object into a `CapabilityDescriptor` automatically, id'd as
 `"<plugin_id>.<name>"`. One call bundles a whole mixed-type plugin instead of
 hand-building each `CapabilityDescriptor` separately. See
 [`examples/readme/03_plugin_packaging.py`](examples/readme/03_plugin_packaging.py).
 
 ```python
-from regnexe.market.simple_marketplace import SimpleMarketplace
-from regnexe.plugin.descriptor import PluginDescriptor
+from regnexe import SimpleMarketplace, SkillSpec
+from regnexe.marketplace import PluginDescriptor
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": "Outdoor-activity advice based on current weather.",
-    "system_prompt": "Call get_weather, then give a go/no-go running recommendation.",
-    "tools": ["trip-plugin.get_weather"],   # fully-qualified capability id, not owned
-}
+travel_advisor = SkillSpec(
+    name="travel_advisor",
+    description="Outdoor-activity advice based on current weather.",
+    instructions="Call get_weather, then give a go/no-go running recommendation.",
+)
 
 expense_estimator = {
     "name": "expense_estimator",
@@ -303,10 +301,9 @@ agent = (
 )
 ```
 
-> A Skill's `tools` must reference the tool's *fully-qualified* capability id. If the
-> tool and the skill share a `plugin_id` here, that id is `"trip-plugin.get_weather"`,
-> not bare `"get_weather"`. `skill_config()` raises if a `"model"` key is present —
-> a Skill always inherits the parent's model.
+> A capability id must be unique across the marketplace. `install()` rejects a plugin
+> whose id is already taken, and one that repeats an id inside itself (say a `tools/foo`
+> and a `skills/foo`, both `"<plugin_id>.foo"`), rather than silently overwriting.
 
 ---
 
@@ -317,8 +314,8 @@ class. `@agent_skill` and `@agent_subagent` — the same Skill and Sub-Agent fro
 section 1, as decorators instead of raw dicts — nest as inner classes of that same
 `@plugin` class, bundling everything under one `plugin_id`: one
 `with_plugin(WeatherPlugin())` call registers two tools, a skill, and a sub-agent at
-once. `@agent_skill` is a pure marker (a Skill never owns tools, so no methods are
-needed); `@agent_subagent` reuses `@agent_tool` for its private tools, exactly like the
+once. `@agent_skill` is a pure marker whose `system_prompt` becomes the skill's
+instructions (a Skill never owns tools, so no methods are needed); `@agent_subagent` reuses `@agent_tool` for its private tools, exactly like the
 outer `@plugin` does for MCP_TOOL — the only difference is the resulting capability
 type. See
 [`examples/readme/04_plugin_decorator.py`](examples/readme/04_plugin_decorator.py).
@@ -327,7 +324,8 @@ type. See
 from regnexe import agent_skill, agent_subagent, agent_tool, plugin
 
 
-@plugin(id="weather", name="Weather Plugin", description="Weather, advice, and trip cost estimation")
+@plugin(id="weather", name="Weather Plugin", description="Weather, advice, and trip cost estimation",
+        version="1.0", tags=["weather"])
 class WeatherPlugin:
     @agent_tool("Get today's weather for a city.", tags=["weather"])
     def get_weather(self, city: str) -> str:
@@ -344,7 +342,7 @@ class WeatherPlugin:
             "TRIGGER: Use when the user asks whether the weather is suitable for an outdoor activity."
         ),
         system_prompt="Call get_weather, then give a short go/no-go running recommendation.",
-        allowed_tools=["weather.get_weather"],   # full capability id within this plugin
+        allowed_tools=["get_weather"],           # informational only
     )
     class TravelAdvisorSkill:
         pass   # No @agent_tool methods -- a Skill can't own private tools.
@@ -376,66 +374,113 @@ from section 1 do.
 
 ---
 
-## 4. File-system directory loading
+## 4. Plugins and skills on disk
 
-Best for ops-managed, hot-pluggable capabilities — no Python classes or decorators,
-just files on disk:
+Best for ops-managed, hot-pluggable capabilities — no Python classes or decorators, just
+files. Two on-disk conventions, both compatible with Claude Code layouts:
+
+**Manifest plugins** (`with_directory`) — a bundle of tools, skills and sub-agents:
 
 ```
-weather-plugin/
-  plugin.yaml          <- metadata catalogue entry (MCP_TOOL descriptor)
-  SKILL.md              <- skill content, with YAML frontmatter
+plugins/
+  weather-plugin/
+    plugin.yaml            <- manifest (or .claude-plugin/plugin.json, Claude Code style)
+    tools/
+      get_weather.py       <- script tool: runs as a subprocess; optional get_weather.yaml sidecar
+    skills/
+      advisor/SKILL.md     <- skill
+    subagents/
+      analyst/AGENT.md     <- sub-agent (name, description, model, tools + prompt body)
 ```
+
+**Flat skills** (`with_skills_directory`) — `skills/<name>/SKILL.md`, no manifest, read live
+(edit a `SKILL.md` and the next run sees it). Each directory is its own plugin and the
+capability id is the bare directory name.
 
 ```python
 agent = (
     RegnexeAgentBuilder()
     .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-    .with_directory("/opt/regnexe-plugins/weather-plugin")
+    .with_directory("/opt/regnexe-plugins")            # manifest plugins
+    .with_skills_directory("~/.rex/skills")            # flat skills
+    .with_local_workspace("/opt/regnexe-plugins")      # see "Skills need a backend" below
     .build()
 )
 ```
 
-`with_directory()` scans for `SKILL.md` and `plugin.yaml`/`plugin.yml`, registering
-both as `CapabilityDescriptor`s — searchable and resolvable through the marketplace
-like any other loading channel. See
+Capability ids are `"<plugin_id>.<name>"` (`weather-plugin.advisor`); `plugin_id` is the
+manifest's `pluginId`, else the directory name. Sources install in call order and the first
+registration of an id wins — a later clash is skipped with a warning in the
+`regnexe.marketplace` logger. See
 [`examples/readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py).
 
-> **Current limitation**: deepagents only reads a `SKILL.md`'s *content* off real disk
-> when the graph is built with a `FilesystemBackend(root_dir=...)`. `RegnexeAgent`
-> doesn't configure one yet, so a directory-loaded skill is registered, searchable,
-> and resolvable today, but not yet wired into a live agent run — unlike `with_skill()`,
-> whose `system_prompt` lives in-process. Use `with_skill()` for an executable skill
-> today; treat `with_directory()` as a capability catalogue.
+### Skills need a backend
 
-<details>
-<summary>File format reference</summary>
+deepagents lists a skill's name and description in the system prompt and the model reads
+`SKILL.md` — and any `references/` or `scripts/` beside it — on demand through the agent's
+**backend**. deepagents' default backend is in-memory, so it cannot see files on disk.
+Disk skills therefore require a disk-capable backend, and `build()` raises
+`BackendConfigError` if you register them without one (rather than silently listing nothing):
 
-**`plugin.yaml`**
-```yaml
-plugin_id: weather-plugin
-capabilities:
-  - capability_id: weather-plugin.get_weather
-    type: mcp_tool
-    name: get_weather
-    description: "Get today's weather for a city"
-    tags: [weather]
+```python
+.with_local_workspace(root_dir)                 # LocalShellBackend: read/write files AND run scripts
+.with_local_workspace(root_dir, shell=False)    # FilesystemBackend: files only, scripts cannot run
+.with_backend(my_backend)                       # or bring your own deepagents backend
 ```
 
-**`SKILL.md`**
-```markdown
----
-name: advisor
-plugin_id: weather-plugin
-capability_id: weather-plugin.advisor
-description: "Outdoor activity advisor. TRIGGER: when the user asks about outdoor plans."
-tags: [weather]
----
-You are a weather advisor. Given the user's question about an outdoor activity,
-recommend whether to go, plus one practical tip.
+> **Security.** A disk backend lets the model read and write local files, and the shell
+> variant lets it run arbitrary commands with your permissions — that is what makes skill
+> scripts work. Path `permissions=` rules do not confine a shell. Pair it with
+> `with_interrupt_on({"execute": True, "write_file": True})` for human approval, and never
+> enable it for untrusted input. The default (no backend) has no disk access at all, which
+> is what a server-side agent wants; code-defined skills (`with_skill`, `@agent_skill`) work
+> there unchanged.
+
+### Installing plugins: cache and `enabled.yml`
+
+`PluginCacheInstaller` copies a plugin into a content-addressed cache
+(`<marketplace>/cache/<plugin-id>/<hash>/`, with a `CURRENT` pointer) and uninstalls it
+again; `enabled.yml` files switch installed plugins on and off per scope (disable is not
+uninstall):
+
+```python
+from pathlib import Path
+
+from regnexe import Scope
+from regnexe.marketplace.loader import PluginCacheInstaller
+from regnexe.marketplace.scope import EnabledStateWriter
+
+installer = PluginCacheInstaller()
+market = Path.home() / ".rex" / "marketplaces" / "default"
+installer.install("/path/to/weather-plugin", market)                  # idempotent, hash-addressed
+EnabledStateWriter().set_enabled(Path.home() / ".rex" / "enabled.yml", "weather-plugin@default", False)
+
+agent = (
+    RegnexeAgentBuilder()
+    .with_model(model)
+    .with_plugin_directory(*[installer.resolve_current(market, i) for i in installer.list_installed_ids(market)])
+    .with_enabled_state(
+        {Scope.USER: Path.home() / ".rex" / "enabled.yml", Scope.PROJECT: ".rex/enabled.yml"},
+        priority_order=[Scope.USER, Scope.PROJECT],     # lowest priority first: project overrides user
+    )
+    .build()
+)
 ```
 
-</details>
+`agent.marketplace.enable(id)` / `.disable(id)` also work at runtime; the agent rebuilds its
+graph on the next run. A plugin never mentioned in any `enabled.yml` is enabled.
+
+### Invoking a skill directly
+
+For a `/skill-name args` style command, `execute_skill` expands the skill's instructions into
+the current turn — same session, same tools, no separate executor. The model is told the
+skill's directory so bundled files resolve:
+
+```python
+result = await agent.aexecute_skill("advisor", "should I run in Beijing today?", session_id="s1")
+```
+
+`agent.list_capabilities(CapabilityType.SKILL)` lists what is available.
 
 ---
 
@@ -453,11 +498,13 @@ candidates = marketplace.search("Check today's weather in Beijing")   # v1: quer
 resolved = marketplace.resolve("weather-plugin.get_weather")
 ```
 
-The `Marketplace` protocol is `install`/`search`/`resolve` — but `RegnexeAgent`'s graph
-construction also calls `split_by_type()` internally, which isn't part of the
-protocol. The simplest way to swap the backing store (a database table, a vector
-index, a tenant-aware service) is subclassing `SimpleMarketplace` and overriding
-`install()`/`search()`/`resolve()`, keeping `split_by_type()` for free:
+The `Marketplace` protocol is `install`/`uninstall`/`enable`/`disable`/`search`/`resolve`/
+`find`/`list_enabled`/`load` plus a `version` that changes on every mutation (the agent
+rebuilds its graph when it does). The simplest way to swap the backing store (a database
+table, a vector index, a tenant-aware service) is subclassing `SimpleMarketplace` and
+overriding just the methods you need. Disabled plugins are invisible to `search`,
+`find` and `resolve`. Call `with_marketplace()` before `with_plugin()`/`with_tool()`, since
+capabilities registered earlier stay in the previous marketplace:
 
 ```python
 class InMemoryDbMarketplace(SimpleMarketplace):
@@ -534,10 +581,11 @@ agent = (
 ```
 
 `TOOL_CALLED`/`TOOL_RESULT` are labeled `"<type>:<name>"` using the capability's
-registered `CapabilityType` (`mcp_tool`, `skill`, `subagent`) — a Skill/Sub-Agent
-dispatch is shown by its own name instead of deepagents' internal `"task"` tool, and
-a tool call made *inside* that Skill/Sub-Agent's own execution is prefixed
-`[<type>:<name>] ` to make the nesting visible:
+registered `CapabilityType` (`mcp_tool`, `subagent`) — a Sub-Agent dispatch is shown by
+its own name instead of deepagents' internal `"task"` tool, and a tool call made *inside*
+that Sub-Agent's own execution is prefixed `[<type>:<name>] ` to make the nesting visible
+(a Skill runs in the main agent, so its activity appears as ordinary tool calls such as
+`read_file` on its `SKILL.md`):
 
 ```
 [TOOL  ▶] subagent:expense_estimator  input="Estimate a 3-day business trip budget in Shanghai."
@@ -549,6 +597,19 @@ a tool call made *inside* that Skill/Sub-Agent's own execution is prefixed
 A tool with no `<type>:` prefix (like `estimate_trip_cost` above) means it isn't
 registered as a marketplace capability under that name — exactly what's expected for
 a Sub-Agent's *private* `tools`, which are deliberately never registered.
+
+Every run also emits token accounting, when the model reports usage:
+
+| Event | When | Data |
+|---|---|---|
+| `TASK_TOKEN_SUMMARY` | once per run, just before `AGENT_COMPLETED` | `llm_calls`, `input_tokens`, `output_tokens`, `total_tokens`, `cache_read_tokens`, `reasoning_tokens`, and `by_capability` (per sub-agent) |
+| `CAPABILITY_TOKEN_USAGE` | each LLM call made inside a sub-agent | `usage`, `capability_type`; the event name is the sub-agent |
+
+The same summary is on `result.metadata["usage"]`. Compared with regnexe-agent (Java), the
+event names differ where the engines do: there is no Search/Plan/Reflect loop here, so no
+`PLAN_*`/`REFLECTION_*`/`EXECUTION_*` events; `LLM_START`/`LLM_END` correspond to
+`LLM_RESPONDED`, `TOOL_CALLED`/`TOOL_RESULT`/`AGENT_STARTED`/`AGENT_COMPLETED` are shared, and
+`TASK_TOKEN_SUMMARY`/`CAPABILITY_TOKEN_USAGE` match.
 
 `AbstractEventListener` (its base class) suppresses `LLM_START`/`LLM_END` by default —
 pass `show_llm_events=True` to see them, plus `show_token_usage=True` for token
@@ -629,14 +690,14 @@ above:
 | # | Example | What it demonstrates |
 |---|---------|----------------------|
 | 01 | [`01_weather_example.py`](examples/01_weather_example.py) | `@plugin`, `@agent_tool`, direct tool calls, multi-turn session |
-| 02 | [`02_contract_analyzer.py`](examples/02_contract_analyzer.py) | Skill-style sub-agent with private tools |
+| 02 | [`02_contract_analyzer.py`](examples/02_contract_analyzer.py) | A code-defined skill using a shared tool |
 | 03 | [`03_travel_planner.py`](examples/03_travel_planner.py) | Fully autonomous nested sub-agent |
 | 04 | [`04_business_trip.py`](examples/04_business_trip.py) | Tool + skill + sub-agent in one workflow |
 | 05 | [`05_session_memory.py`](examples/05_session_memory.py) | Same-session and cross-session memory |
 | 06 | [`06_custom_event_listener.py`](examples/06_custom_event_listener.py) | Custom listener, JSON logs, token aggregation |
 | 07 | [`07_streaming_api.py`](examples/07_streaming_api.py) | SSE-style streaming through event callbacks |
 | 08 | [`08_multi_model.py`](examples/08_multi_model.py) | Different models for outer agent and inner skill |
-| 09 | [`09_file_plugin_loading.py`](examples/09_file_plugin_loading.py) | Loading `SKILL.md` from files |
+| 09 | [`09_file_plugin_loading.py`](examples/09_file_plugin_loading.py) | Loading `SKILL.md` skills from a directory |
 | 10 | [`10_interrupt_example.py`](examples/10_interrupt_example.py) | Human approval, interrupt, and resume |
 | 11 | [`11_cancel_example.py`](examples/11_cancel_example.py) | User-triggered cancellation mid-flight |
 
@@ -646,11 +707,13 @@ above:
 | 02 | [`readme/02_skill_vs_subagent.py`](examples/readme/02_skill_vs_subagent.py) | 1. Skill vs Sub-Agent |
 | 03 | [`readme/03_plugin_packaging.py`](examples/readme/03_plugin_packaging.py) | 2. Plugin packaging |
 | 04 | [`readme/04_plugin_decorator.py`](examples/readme/04_plugin_decorator.py) | 3. `@plugin` and `@agent_tool` |
-| 05 | [`readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py) | 4. File-system directory loading |
+| 05 | [`readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py) | 4. Plugins and skills on disk |
 | 06 | [`readme/06_marketplace.py`](examples/readme/06_marketplace.py) | 5. Marketplace |
 | 07 | [`readme/07_three_layer_memory.py`](examples/readme/07_three_layer_memory.py) | 6. Three layers of memory |
 | 08 | [`readme/08_observability.py`](examples/readme/08_observability.py) | 7. Observability |
 | 09 | [`readme/09_cancel_and_resume.py`](examples/readme/09_cancel_and_resume.py) | 8. Cancel & Resume |
+| 10 | [`readme/10_plugin_lifecycle.py`](examples/readme/10_plugin_lifecycle.py) | 4. Installing plugins: cache and `enabled.yml` (no LLM needed) |
+| 11 | [`readme/11_skill_direct_invocation.py`](examples/readme/11_skill_direct_invocation.py) | 4. Invoking a skill directly |
 
 ```bash
 python examples/readme/01_multi_tool.py
@@ -667,18 +730,23 @@ python examples/readme/01_multi_tool.py
 | `with_model(BaseChatModel)` | - | Provide a pre-built LangChain chat model |
 | `with_model_spec(str)` | - | Parse `vendor:model_name` and resolve the model |
 | `with_tool(*tools)` | - | Register one or more pre-built LangChain tools as MCP_TOOL capabilities |
-| `with_plugin(*instances)` | - | Register one or more `@plugin` Python objects |
-| `with_directory(path)` | - | Scan a directory for `SKILL.md` and plugin descriptor files |
-| `with_skill(...)` | - | Register a SKILL backed by a sub-agent config (inherits the parent model, shared tools) |
-| `with_skill_dir(...)` | - | Register a file-based SKILL.md directory directly |
-| `with_subagent(...)` | - | Register a SUB_AGENT config (own model, private tools) |
-| `with_marketplace(marketplace)` | `SimpleMarketplace()` | Replace the default in-memory marketplace |
+| `with_plugin(*instances)` | - | Register `PluginDescriptor`s or `@plugin`/`@agent_skill`/`@agent_subagent` instances |
+| `with_directory(*paths)` | - | Load manifest plugins from each directory's subdirectories |
+| `with_plugin_directory(*paths)` | - | Load already-resolved plugin directories (e.g. installer cache paths) |
+| `with_skills_directory(*paths)` | - | Load `<path>/<name>/SKILL.md` skills (needs a disk backend) |
+| `with_enabled_state(files, priority_order)` | - | Apply per-scope `enabled.yml` files, lowest priority first |
+| `with_skill(name, description, instructions, ...)` | - | Register a code-defined skill (runs in the main agent) |
+| `with_subagent(capability_id, sub_agent, ...)` | - | Register a SUB_AGENT (isolated context; own model, private tools) |
+| `with_marketplace(marketplace)` | `SimpleMarketplace()` | Replace the default in-memory marketplace (call first) |
+| `with_backend(backend)` | in-memory | deepagents backend for file tools and disk skills |
+| `with_local_workspace(root_dir, shell=True)` | - | Local-disk backend with real paths; `shell=True` also runs commands |
 | `with_checkpointer(checkpointer)` | `MemorySaver` | LangGraph same-session state (Layer 2) |
 | `with_store(store)` | in-process memory fallback | LangGraph store for cross-session task history (Layer 3) |
 | `with_event_listener(listener)` | none | Hook for LLM, tool, and agent lifecycle events |
 | `with_interrupt_on(dict)` | none | Human-in-the-loop interrupt configuration, keyed by tool name |
 | `with_system_prompt(str)` | none | Prepend custom system instructions |
-| `with_session_buffer_size(int)` | `10` | Reserved session buffer setting |
+| `with_project_memory(str)` | none | Long-term project instructions, always in the system prompt |
+| `with_max_iterations(int)` | deepagents default | Cap model calls per run; exhausting it ends the run as `max_iterations` |
 
 </details>
 
@@ -693,6 +761,10 @@ python examples/readme/01_multi_tool.py
 | `resume(...)` | Synchronous wrapper around `aresume` |
 | `acancel(app_id, user_id, session_id)` | Stop the run in flight for this session; must be called from a concurrent `asyncio.Task` |
 | `cancel(...)` | Synchronous wrapper around `acancel` |
+| `aexecute_skill(skill, args, app_id, user_id, session_id)` | Run a skill directly (`/skill-name args`); `skill` is a capability id or an unambiguous name |
+| `execute_skill(...)` | Synchronous wrapper around `aexecute_skill` |
+| `marketplace` | The agent's marketplace (enable/disable plugins, look up capabilities) |
+| `list_capabilities(type=None)` | Enabled capabilities, optionally of one `CapabilityType` |
 
 </details>
 
@@ -725,6 +797,7 @@ python examples/readme/01_multi_tool.py
 | `error` | Execution raised an exception and returned the error text |
 | `interrupted` | Paused at a `with_interrupt_on()` gate; resume with `aresume()` |
 | `cancelled` | Stopped by `acancel()`; resume with a plain `ainvoke()` |
+| `max_iterations` | The `with_max_iterations()` budget ran out; a plain `ainvoke()` continues from the checkpoint |
 
 </details>
 

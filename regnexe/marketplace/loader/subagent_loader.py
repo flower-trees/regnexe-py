@@ -38,7 +38,8 @@ def load_subagent_spec(agent_dir: str | Path) -> dict[str, Any]:
     frontmatter, body = split_frontmatter(agent_md.read_text(encoding="utf-8"))
     if frontmatter.get("skills"):
         logger.warning(
-            "Sub-agent '%s': the 'skills' frontmatter field is not supported and is ignored.", directory.name
+            "Sub-agent '%s': the 'skills' frontmatter field is not supported and is ignored.",
+            directory.name,
         )
     spec: dict[str, Any] = {
         "name": as_str(frontmatter.get("name"), directory.name),

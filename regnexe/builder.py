@@ -133,7 +133,9 @@ class RegnexeAgentBuilder:
         return self
 
     def with_enabled_state(
-        self, enabled_yml_by_scope: dict[Scope, str | Path | None], priority_order: list[Scope],
+        self,
+        enabled_yml_by_scope: dict[Scope, str | Path | None],
+        priority_order: list[Scope],
     ) -> Self:
         """Apply each scope's ``enabled.yml`` on top of what is installed so far.
 
@@ -179,8 +181,12 @@ class RegnexeAgentBuilder:
         """
         manager = DefaultPluginManager()
         manager.register_skill(
-            SkillSpec(name=name, description=description, instructions=instructions,
-                      allowed_tools=list(allowed_tools or [])),
+            SkillSpec(
+                name=name,
+                description=description,
+                instructions=instructions,
+                allowed_tools=list(allowed_tools or []),
+            ),
             tags,
         )
         self._marketplace.load(manager)
@@ -223,7 +229,9 @@ class RegnexeAgentBuilder:
         self._backend = backend
         return self
 
-    def with_local_workspace(self, root_dir: str | Path | None = None, *, shell: bool = True) -> Self:
+    def with_local_workspace(
+        self, root_dir: str | Path | None = None, *, shell: bool = True
+    ) -> Self:
         """Convenience for a local-disk backend with real paths (``virtual_mode=False``).
 
         ``shell=True`` (default) uses ``LocalShellBackend``: the agent can also execute
@@ -234,7 +242,8 @@ class RegnexeAgentBuilder:
         from deepagents.backends import FilesystemBackend, LocalShellBackend
 
         backend_cls = LocalShellBackend if shell else FilesystemBackend
-        self._backend = backend_cls(root_dir=root_dir, virtual_mode=False)
+        root = Path(root_dir).expanduser() if root_dir is not None else None
+        self._backend = backend_cls(root_dir=root, virtual_mode=False)
         return self
 
     # ------------------------------------------------------------------ session / persistence
@@ -328,11 +337,14 @@ class RegnexeAgentBuilder:
             BackendConfigError: skills registered from disk but no disk-capable backend set.
         """
         if self._model is None:
-            raise ValueError("No model configured. Call with_default_model() or with_model() first.")
+            raise ValueError(
+                "No model configured. Call with_default_model() or with_model() first."
+            )
 
         checkpointer = self._checkpointer
         if checkpointer is None:
             from langgraph.checkpoint.memory import MemorySaver
+
             checkpointer = MemorySaver()
 
         return RegnexeAgent(

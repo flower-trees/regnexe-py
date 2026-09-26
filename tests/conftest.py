@@ -39,7 +39,9 @@ class ScriptedChatModel(BaseChatModel):
         return "scripted"
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> ScriptedChatModel:
-        self._bound = [t["name"] if isinstance(t, dict) else getattr(t, "name", str(t)) for t in tools]
+        self._bound = [
+            t["name"] if isinstance(t, dict) else getattr(t, "name", str(t)) for t in tools
+        ]
         return self
 
     def _generate(
@@ -101,14 +103,21 @@ class Recorder(AgentEventListener):
         return rows
 
 
-def write_skill(root: Path, dirname: str, name: str | None = None, description: str = "A skill.",
-                body: str = "Do the thing.", extra_frontmatter: str = "") -> Path:
+def write_skill(
+    root: Path,
+    dirname: str,
+    name: str | None = None,
+    description: str = "A skill.",
+    body: str = "Do the thing.",
+    extra_frontmatter: str = "",
+) -> Path:
     """Create ``<root>/<dirname>/SKILL.md`` and return the skill directory."""
     skill_dir = root / dirname
     skill_dir.mkdir(parents=True, exist_ok=True)
     name_line = f"name: {name}\n" if name is not None else ""
     (skill_dir / "SKILL.md").write_text(
-        f"---\n{name_line}description: {description}\n{extra_frontmatter}---\n{body}\n", encoding="utf-8"
+        f"---\n{name_line}description: {description}\n{extra_frontmatter}---\n{body}\n",
+        encoding="utf-8",
     )
     return skill_dir
 
@@ -137,7 +146,9 @@ def check_golden():
         path = GOLDEN_DIR / f"{name}.json"
         if os.environ.get("REGNEXE_UPDATE_GOLDEN") == "1":
             GOLDEN_DIR.mkdir(exist_ok=True)
-            path.write_text(json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            path.write_text(
+                json.dumps(trace, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
             return
         assert path.exists(), f"missing golden file {path}; record with REGNEXE_UPDATE_GOLDEN=1"
         assert trace == json.loads(path.read_text(encoding="utf-8"))

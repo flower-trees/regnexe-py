@@ -63,7 +63,9 @@ class EnabledStateWriter:
     @staticmethod
     def _write(path: Path, content: dict[str, bool]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = yaml.safe_dump(content, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        text = yaml.safe_dump(
+            content, default_flow_style=False, sort_keys=False, allow_unicode=True
+        )
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)   # a crash mid-write leaves the old file intact
+        os.replace(tmp, path)  # a crash mid-write leaves the old file intact

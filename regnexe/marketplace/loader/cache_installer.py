@@ -78,7 +78,11 @@ class PluginCacheInstaller:
                 shutil.rmtree(staging, ignore_errors=True)
             logger.info("Installed plugin '%s' (%s) into %s", plugin_id, content_hash, version_dir)
         else:
-            logger.info("Plugin '%s' (%s) already cached -- refreshing CURRENT only", plugin_id, content_hash)
+            logger.info(
+                "Plugin '%s' (%s) already cached -- refreshing CURRENT only",
+                plugin_id,
+                content_hash,
+            )
         self._write_current(plugin_cache, content_hash)
         return InstallResult(plugin_id, content_hash, version_dir, already_present)
 
@@ -103,7 +107,9 @@ class PluginCacheInstaller:
         try:
             resolved = plugin_cache / current.read_text(encoding="utf-8").strip()
         except OSError as exc:
-            logger.warning("Failed to read CURRENT for '%s' under %s: %s", plugin_id, marketplace_root, exc)
+            logger.warning(
+                "Failed to read CURRENT for '%s' under %s: %s", plugin_id, marketplace_root, exc
+            )
             return None
         return resolved if resolved.is_dir() else None
 
@@ -113,8 +119,10 @@ class PluginCacheInstaller:
         if not cache_root.is_dir():
             return []
         return sorted(
-            p.name for p in cache_root.iterdir()
-            if p.is_dir() and not p.name.startswith(".")
+            p.name
+            for p in cache_root.iterdir()
+            if p.is_dir()
+            and not p.name.startswith(".")
             and self.resolve_current(marketplace_root, p.name) is not None
         )
 
@@ -153,9 +161,13 @@ class PluginCacheInstaller:
     def _copy_tree(self, source: Path, target: Path) -> None:
         target.mkdir(parents=True)
         for dirpath, dirnames, _ in os.walk(source, followlinks=False):
-            dirnames[:] = [d for d in dirnames if d != ".git" and not (Path(dirpath) / d).is_symlink()]
+            dirnames[:] = [
+                d for d in dirnames if d != ".git" and not (Path(dirpath) / d).is_symlink()
+            ]
             for d in dirnames:
-                (target / (Path(dirpath) / d).relative_to(source)).mkdir(parents=True, exist_ok=True)
+                (target / (Path(dirpath) / d).relative_to(source)).mkdir(
+                    parents=True, exist_ok=True
+                )
         for path in self._content_files(source):
             dest = target / path.relative_to(source)
             dest.parent.mkdir(parents=True, exist_ok=True)

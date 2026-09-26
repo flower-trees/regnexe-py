@@ -74,7 +74,10 @@ class CapabilityDescriptor:
         if backing is None:
             return
         if isinstance(backing, dict):
-            default_name, default_description = backing.get("name", ""), backing.get("description", "")
+            default_name, default_description = (
+                backing.get("name", ""),
+                backing.get("description", ""),
+            )
         else:
             default_name = getattr(backing, "name", "")
             default_description = getattr(backing, "description", "")

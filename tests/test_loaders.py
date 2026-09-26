@@ -34,10 +34,16 @@ def _plugin(mp: SimpleMarketplace, plugin_id: str):
 def test_claude_plugin_json_manifest_is_recognized(tmp_path):
     plugin_dir = tmp_path / "json-plugin"
     (plugin_dir / ".claude-plugin").mkdir(parents=True)
-    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(json.dumps({
-        "name": "json-plugin", "description": "Loaded from a Claude Code style manifest",
-        "version": "1.0.0", "author": {"name": "Someone"},
-    }))
+    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps(
+            {
+                "name": "json-plugin",
+                "description": "Loaded from a Claude Code style manifest",
+                "version": "1.0.0",
+                "author": {"name": "Someone"},
+            }
+        )
+    )
     write_skill(plugin_dir / "skills", "greet", "greet", "Greets the user.")
 
     mp = _load(directory=tmp_path)
@@ -45,7 +51,10 @@ def test_claude_plugin_json_manifest_is_recognized(tmp_path):
     cap = mp.resolve("json-plugin.greet")
     assert cap.type == CapabilityType.SKILL
     plugin = _plugin(mp, "json-plugin")
-    assert (plugin.description, plugin.version) == ("Loaded from a Claude Code style manifest", "1.0.0")
+    assert (plugin.description, plugin.version) == (
+        "Loaded from a Claude Code style manifest",
+        "1.0.0",
+    )
 
 
 def test_claude_plugin_json_keywords_fall_back_to_tags(tmp_path):
@@ -64,7 +73,9 @@ def test_native_plugin_yaml_takes_priority_over_plugin_json(tmp_path):
     plugin_dir.mkdir()
     (plugin_dir / "plugin.yaml").write_text("name: From YAML\ndescription: native manifest wins\n")
     (plugin_dir / ".claude-plugin").mkdir()
-    (plugin_dir / ".claude-plugin" / "plugin.json").write_text('{"name": "From JSON", "description": "ignored"}')
+    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "From JSON", "description": "ignored"}'
+    )
     write_skill(plugin_dir / "skills", "greet", "greet")
 
     plugin = _plugin(_load(directory=tmp_path), "both")
@@ -126,13 +137,15 @@ def test_cache_style_directory_registers_under_the_parent_dir_name_not_the_hash(
     hash_dir = tmp_path / "cache" / "claude-md-management" / "abc123def456"
     (hash_dir / ".claude-plugin").mkdir(parents=True)
     # real Claude Code manifests usually declare "name" but not "pluginId"
-    (hash_dir / ".claude-plugin" / "plugin.json").write_text('{"name": "claude-md-management", "version": "1.0.0"}')
+    (hash_dir / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "claude-md-management", "version": "1.0.0"}'
+    )
     write_skill(hash_dir / "skills", "do-something", "do-something")
 
     mp = _load(plugin_directory=hash_dir)
 
     assert [p.plugin_id for p in mp.list_enabled()] == ["claude-md-management"]
-    mp.disable("claude-md-management")          # must act on the real id
+    mp.disable("claude-md-management")  # must act on the real id
     assert mp.list_enabled() == []
 
 
@@ -146,8 +159,13 @@ def test_plugin_directory_without_manifest_is_skipped(tmp_path):
 
 
 def test_skills_directory_loads_each_skill_as_its_own_plugin_with_the_bare_name_as_id(tmp_path):
-    write_skill(tmp_path, "tang-poetry-composer", "tang-poetry-composer", "Compose classical Tang poetry.",
-                "Body text.")
+    write_skill(
+        tmp_path,
+        "tang-poetry-composer",
+        "tang-poetry-composer",
+        "Compose classical Tang poetry.",
+        "Body text.",
+    )
 
     mp = _load(skills_directory=tmp_path)
 
@@ -171,8 +189,20 @@ def test_skills_directory_skips_directories_without_skill_md(tmp_path):
     assert [p.plugin_id for p in _load(skills_directory=tmp_path).list_enabled()] == ["real"]
 
 
-def test_missing_skills_directory_is_tolerated(tmp_path):
-    assert _load(skills_directory=tmp_path / "nope").list_enabled() == []
+def test_missing_skills_directory_is_tolerated_with_a_warning(tmp_path, caplog):
+    with caplog.at_level("WARNING", logger="regnexe.marketplace"):
+        assert _load(skills_directory=tmp_path / "nope").list_enabled() == []
+
+    assert "Skills directory not found" in caplog.text
+
+
+def test_directories_expand_the_home_shortcut(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_skill(tmp_path / ".rex" / "skills", "home-skill", "home-skill")
+
+    assert [p.plugin_id for p in _load(skills_directory="~/.rex/skills").list_enabled()] == [
+        "home-skill"
+    ]
 
 
 # ---------------------------------------------------------------- SKILL.md parsing
@@ -180,7 +210,11 @@ def test_missing_skills_directory_is_tolerated(tmp_path):
 
 def test_skill_md_fields(tmp_path):
     skill_dir = write_skill(
-        tmp_path, "review", "review", "Reviews code.", "Step 1.\nStep 2.",
+        tmp_path,
+        "review",
+        "review",
+        "Reviews code.",
+        "Step 1.\nStep 2.",
         extra_frontmatter="allowed-tools: Read, Grep\nlicense: MIT\nmetadata:\n  team: core\n",
     )
 
@@ -201,7 +235,9 @@ def test_skill_md_allowed_tools_accepts_a_yaml_list(tmp_path):
 
 def test_skill_name_falls_back_to_the_directory_name(tmp_path):
     (tmp_path / "unfenced").mkdir()
-    (tmp_path / "unfenced" / "SKILL.md").write_text("name: x\ndescription: no fences here\n\nJust text.\n")
+    (tmp_path / "unfenced" / "SKILL.md").write_text(
+        "name: x\ndescription: no fences here\n\nJust text.\n"
+    )
 
     spec = load_skill_spec(tmp_path / "unfenced")
 
@@ -230,7 +266,9 @@ def test_script_tools_are_loaded_and_run(tmp_path):
     (plugin_dir / "tools" / "echo_args.py").write_text(
         "import sys\n\nif __name__ == '__main__':\n    print('args=' + '|'.join(sys.argv[1:]))\n"
     )
-    (plugin_dir / "tools" / "echo_args.yaml").write_text("description: Echo the arguments\ntags: [demo]\n")
+    (plugin_dir / "tools" / "echo_args.yaml").write_text(
+        "description: Echo the arguments\ntags: [demo]\n"
+    )
     (plugin_dir / "tools" / "shout.sh").write_text('echo "hello $1"\n')
 
     mp = _load(directory=tmp_path)
@@ -287,8 +325,11 @@ def test_subagent_directories_load_from_agent_md(tmp_path):
 
     assert cap.type == CapabilityType.SUB_AGENT
     assert cap.sub_agent == {
-        "name": "data-analyst", "description": "Analyses data", "system_prompt": "You analyse data.",
-        "tools": ["get_weather", "fetch"], "model": "aliyun:qwen-plus",
+        "name": "data-analyst",
+        "description": "Analyses data",
+        "system_prompt": "You analyse data.",
+        "tools": ["get_weather", "fetch"],
+        "model": "aliyun:qwen-plus",
     }
 
 

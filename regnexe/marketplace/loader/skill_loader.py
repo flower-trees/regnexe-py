@@ -34,7 +34,9 @@ def load_skill_spec(skill_dir: str | Path) -> SkillSpec:
     description = as_str(frontmatter.get("description"), "")
     if not description:
         logger.warning(
-            "Skill '%s' (%s) has no description; the agent runtime will not list it.", name, directory
+            "Skill '%s' (%s) has no description; the agent runtime will not list it.",
+            name,
+            directory,
         )
     metadata = frontmatter.get("metadata")
     return SkillSpec(
@@ -42,7 +44,9 @@ def load_skill_spec(skill_dir: str | Path) -> SkillSpec:
         description=description,
         instructions=body,
         path=str(directory),
-        allowed_tools=as_str_list(frontmatter.get("allowed-tools", frontmatter.get("allowed_tools"))),
+        allowed_tools=as_str_list(
+            frontmatter.get("allowed-tools", frontmatter.get("allowed_tools"))
+        ),
         license=as_str(frontmatter.get("license")),
         metadata=metadata if isinstance(metadata, dict) else None,
     )

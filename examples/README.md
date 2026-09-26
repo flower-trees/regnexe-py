@@ -45,6 +45,6 @@ python examples/01_weather_example.py
 | Type | Builder method | deepagents mapping |
 |------|---------------|-------------------|
 | `MCP_TOOL` | `.with_tool(*tools)` or `.with_plugin(instance)` | passed as `tools=` |
-| `SKILL` | `.with_skill(capability_id, sub_agent, ...)` | passed as `subagents=` with focused system_prompt; no `model` key allowed |
-| `SKILL` (file) | `.with_skill_dir(capability_id, name, desc, path)` or `.with_directory(path)` | passed as `skills=` |
+| `SKILL` (code) | `.with_skill(name, description, instructions, ...)` or `@agent_skill` | virtual `SKILL.md` in the agent's in-memory backend; runs in the main agent |
+| `SKILL` (file) | `.with_skills_directory(path)` or `.with_directory(path)` (a plugin's `skills/`) | real `SKILL.md` directories passed as `skills=`; needs `.with_local_workspace(...)` / `.with_backend(...)` |
 | `SUB_AGENT` | `.with_subagent(capability_id, sub_agent, ...)` | passed as `subagents=`; `sub_agent["model"]` may differ from the parent |

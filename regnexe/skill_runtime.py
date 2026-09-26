@@ -42,8 +42,8 @@ class SkillWiring:
 
     sources: list[str | tuple[str, str]] = field(default_factory=list)
     backend: Any | None = None
-    files: dict[str, Any] = field(default_factory=dict)   # injected into every invocation's state
-    _staging: tempfile.TemporaryDirectory | None = None   # keeps staged symlinks alive
+    files: dict[str, Any] = field(default_factory=dict)  # injected into every invocation's state
+    _staging: tempfile.TemporaryDirectory | None = None  # keeps staged symlinks alive
 
 
 def wire_skills(skills: list[CapabilityDescriptor], backend: Any | None) -> SkillWiring:
@@ -64,7 +64,9 @@ def wire_skills(skills: list[CapabilityDescriptor], backend: Any | None) -> Skil
         if not in_memory:
             # Route the virtual root to state; a route strips its prefix, so state keys
             # are relative to it. (A plain in-memory backend has no route to strip.)
-            wiring.backend = CompositeBackend(default=backend, routes={VIRTUAL_SKILLS_ROOT: StateBackend()})
+            wiring.backend = CompositeBackend(
+                default=backend, routes={VIRTUAL_SKILLS_ROOT: StateBackend()}
+            )
         wiring.sources.append((VIRTUAL_SKILLS_ROOT, "Regnexe"))
         wiring.files = _virtual_skill_files(code, key_prefix="/regnexe/skills" if in_memory else "")
     return wiring
@@ -87,7 +89,9 @@ def _require_disk_backend(backend: Any | None, disk: list[CapabilityDescriptor])
         "to the local filesystem; combine with with_interrupt_on(...) to require approval."
     )
     if target is None or isinstance(target, StateBackend):
-        raise BackendConfigError(f"Disk skills registered ({listed}) but no disk-capable backend is configured.\n{hint}")
+        raise BackendConfigError(
+            f"Disk skills registered ({listed}) but no disk-capable backend is configured.\n{hint}"
+        )
     if isinstance(target, FilesystemBackend) and target.virtual_mode:
         raise BackendConfigError(
             f"Disk skills registered ({listed}) but the filesystem backend uses virtual_mode=True, "
@@ -98,7 +102,9 @@ def _require_disk_backend(backend: Any | None, disk: list[CapabilityDescriptor])
 # ---------------------------------------------------------------------------- disk skills
 
 
-def _disk_sources(disk: list[CapabilityDescriptor], staging_root: Path) -> list[str | tuple[str, str]]:
+def _disk_sources(
+    disk: list[CapabilityDescriptor], staging_root: Path
+) -> list[str | tuple[str, str]]:
     """One deepagents source per skills directory.
 
     A source is a *directory scanned for skill subdirectories*, so a directory holding a skill
@@ -112,11 +118,19 @@ def _disk_sources(disk: list[CapabilityDescriptor], staging_root: Path) -> list[
     sources: list[str | tuple[str, str]] = []
     for index, (parent, caps) in enumerate(sorted(by_parent.items(), key=lambda kv: str(kv[0]))):
         wanted = {Path(c.skill.path) for c in caps}
-        on_disk = {p for p in parent.iterdir() if (p / SKILL_FILE).is_file()} if parent.is_dir() else wanted
+        on_disk = (
+            {p for p in parent.iterdir() if (p / SKILL_FILE).is_file()}
+            if parent.is_dir()
+            else wanted
+        )
         # display label: the plugin id when the directory belongs to one plugin, else a
         # name derived from where it lives (a flat skills root is one plugin per skill)
         plugin_ids = {c.plugin_id for c in caps}
-        label = next(iter(plugin_ids)) if len(plugin_ids) == 1 else (parent.parent.name.lstrip(".") or parent.name)
+        label = (
+            next(iter(plugin_ids))
+            if len(plugin_ids) == 1
+            else (parent.parent.name.lstrip(".") or parent.name)
+        )
         if on_disk <= wanted:
             path = str(parent)
         else:
@@ -138,11 +152,15 @@ def slugify(name: str) -> str:
     return re.sub(r"[\W_]+", "-", name.lower()).strip("-")
 
 
-def render_skill_md(name: str, description: str, instructions: str, allowed_tools: list[str]) -> str:
+def render_skill_md(
+    name: str, description: str, instructions: str, allowed_tools: list[str]
+) -> str:
     frontmatter: dict[str, Any] = {"name": name, "description": description or name}
     if allowed_tools:
         frontmatter["allowed-tools"] = list(allowed_tools)
-    header = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    header = yaml.safe_dump(
+        frontmatter, sort_keys=False, allow_unicode=True, default_flow_style=False
+    )
     return f"---\n{header}---\n\n{instructions}\n"
 
 

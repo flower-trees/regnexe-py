@@ -23,7 +23,9 @@ def test_install_copies_content_and_points_current_at_its_hash(tmp_path):
 
     result = installer.install(source, tmp_path / "market")
 
-    assert result.plugin_id == "hello-plugin" and len(result.hash) == 12 and not result.already_present
+    assert (
+        result.plugin_id == "hello-plugin" and len(result.hash) == 12 and not result.already_present
+    )
     assert result.installed_path == tmp_path / "market" / "cache" / "hello-plugin" / result.hash
     assert (result.installed_path / "data.txt").read_text() == "value: 1"
     assert (tmp_path / "market" / "cache" / "hello-plugin" / "CURRENT").read_text() == result.hash
@@ -50,7 +52,7 @@ def test_different_content_gets_a_new_hash_and_moves_current(tmp_path):
 
     assert second.hash != first.hash
     assert installer.resolve_current(tmp_path / "market", "hello-plugin") == second.installed_path
-    assert first.installed_path.is_dir()                # history is kept until uninstall
+    assert first.installed_path.is_dir()  # history is kept until uninstall
 
 
 def test_dot_git_is_excluded_from_hash_and_copy(tmp_path):
@@ -74,10 +76,10 @@ def test_symlinked_source_resolves_to_the_real_content(tmp_path):
 
     result = installer.install(link, tmp_path / "market")
 
-    assert result.hash != "e3b0c44298fc"                # not the hash of empty input
+    assert result.hash != "e3b0c44298fc"  # not the hash of empty input
     assert (result.installed_path / "plugin.yaml").exists()
     assert (result.installed_path / "data.txt").exists()
-    assert result.plugin_id == "hello-plugin"           # the real directory's name
+    assert result.plugin_id == "hello-plugin"  # the real directory's name
 
 
 def test_manifest_can_supply_the_plugin_id(tmp_path):

@@ -19,7 +19,7 @@ class PluginConflictError(RuntimeError):
 class Marketplace(Protocol):
     @property
     def version(self) -> int:
-        """Bumped by every install/uninstall/enable/disable; agents rebuild their graph on change."""
+        """Bumped by every install/uninstall/enable/disable; agents rebuild on change."""
 
     def install(self, plugin: PluginDescriptor) -> None: ...
     def uninstall(self, plugin_id: str) -> None: ...

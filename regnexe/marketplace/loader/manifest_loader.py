@@ -111,15 +111,24 @@ class ManifestPluginLoader:
                 sidecar = tools_dir / f"{tool_name}.yaml"
                 meta = read_yaml_mapping(sidecar) if sidecar.is_file() else {}
                 tool = script_tool.make_script_tool(
-                    tool_name, script.resolve(), plugin_dir.resolve(),
+                    tool_name,
+                    script.resolve(),
+                    plugin_dir.resolve(),
                     description=as_str(meta.get("description"), f"Execute script: {tool_name}"),
                 )
-                caps.append(CapabilityDescriptor(
-                    capability_id=f"{plugin_id}.{tool_name}", plugin_id=plugin_id,
-                    type=CapabilityType.MCP_TOOL, tags=as_str_list(meta.get("tags")), tool=tool,
-                ))
+                caps.append(
+                    CapabilityDescriptor(
+                        capability_id=f"{plugin_id}.{tool_name}",
+                        plugin_id=plugin_id,
+                        type=CapabilityType.MCP_TOOL,
+                        tags=as_str_list(meta.get("tags")),
+                        tool=tool,
+                    )
+                )
             except (OSError, ValueError) as exc:
-                logger.warning("Failed to load tool '%s' in plugin '%s': %s", tool_name, plugin_id, exc)
+                logger.warning(
+                    "Failed to load tool '%s' in plugin '%s': %s", tool_name, plugin_id, exc
+                )
         return caps
 
     def _load_skills(self, plugin_id: str, plugin_dir: Path) -> list[CapabilityDescriptor]:
@@ -131,12 +140,18 @@ class ManifestPluginLoader:
             try:
                 spec = load_skill_spec(skill_dir)
             except (OSError, ValueError) as exc:
-                logger.warning("Failed to load skill '%s' in plugin '%s': %s", skill_dir.name, plugin_id, exc)
+                logger.warning(
+                    "Failed to load skill '%s' in plugin '%s': %s", skill_dir.name, plugin_id, exc
+                )
                 continue
-            caps.append(CapabilityDescriptor(
-                capability_id=f"{plugin_id}.{spec.name}", plugin_id=plugin_id,
-                type=CapabilityType.SKILL, skill=spec,
-            ))
+            caps.append(
+                CapabilityDescriptor(
+                    capability_id=f"{plugin_id}.{spec.name}",
+                    plugin_id=plugin_id,
+                    type=CapabilityType.SKILL,
+                    skill=spec,
+                )
+            )
         return caps
 
     def _load_subagents(self, plugin_id: str, plugin_dir: Path) -> list[CapabilityDescriptor]:
@@ -148,10 +163,19 @@ class ManifestPluginLoader:
             try:
                 spec = load_subagent_spec(agent_dir)
             except (OSError, ValueError) as exc:
-                logger.warning("Failed to load subagent '%s' in plugin '%s': %s", agent_dir.name, plugin_id, exc)
+                logger.warning(
+                    "Failed to load subagent '%s' in plugin '%s': %s",
+                    agent_dir.name,
+                    plugin_id,
+                    exc,
+                )
                 continue
-            caps.append(CapabilityDescriptor(
-                capability_id=f"{plugin_id}.{spec['name']}", plugin_id=plugin_id,
-                type=CapabilityType.SUB_AGENT, sub_agent=spec,
-            ))
+            caps.append(
+                CapabilityDescriptor(
+                    capability_id=f"{plugin_id}.{spec['name']}",
+                    plugin_id=plugin_id,
+                    type=CapabilityType.SUB_AGENT,
+                    sub_agent=spec,
+                )
+            )
         return caps

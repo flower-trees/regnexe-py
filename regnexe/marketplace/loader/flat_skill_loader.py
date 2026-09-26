@@ -31,7 +31,7 @@ class FlatSkillLoader:
 
     def load_all(self, skills_dir: Path) -> list[PluginDescriptor]:
         if not skills_dir.is_dir():
-            logger.debug("Skills directory not found: %s", skills_dir)
+            logger.warning("Skills directory not found: %s", skills_dir)
             return []
         result = []
         for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
@@ -52,9 +52,15 @@ class FlatSkillLoader:
             logger.warning("Failed to load flat skill from %s: %s", skill_dir, exc)
             return None
         cap = CapabilityDescriptor(
-            capability_id=plugin_id, plugin_id=plugin_id, type=CapabilityType.SKILL, skill=spec,
+            capability_id=plugin_id,
+            plugin_id=plugin_id,
+            type=CapabilityType.SKILL,
+            skill=spec,
         )
         return PluginDescriptor(
-            plugin_id=plugin_id, version="1.0", name=spec.name, description=spec.description,
+            plugin_id=plugin_id,
+            version="1.0",
+            name=spec.name,
+            description=spec.description,
             capabilities=[cap],
         )

@@ -55,17 +55,17 @@ class DefaultPluginManager:
 
     def add_directory(self, directory: str | Path) -> DefaultPluginManager:
         """A parent directory whose subdirectories are manifest-based plugin bundles."""
-        self._sources.append(("directory", Path(directory)))
+        self._sources.append(("directory", Path(directory).expanduser()))
         return self
 
     def add_plugin_directory(self, directory: str | Path) -> DefaultPluginManager:
         """One plugin directory that carries its own manifest (no subdirectory enumeration)."""
-        self._sources.append(("plugin_directory", Path(directory)))
+        self._sources.append(("plugin_directory", Path(directory).expanduser()))
         return self
 
     def add_skills_directory(self, directory: str | Path) -> DefaultPluginManager:
         """A root of manifest-less skills (``<root>/<name>/SKILL.md``), read live."""
-        self._sources.append(("skills_directory", Path(directory)))
+        self._sources.append(("skills_directory", Path(directory).expanduser()))
         return self
 
     def register(self, instance: object) -> DefaultPluginManager:
@@ -82,7 +82,9 @@ class DefaultPluginManager:
         self._sources.append(("tool", (tool, tags or [])))
         return self
 
-    def register_skill(self, skill: SkillSpec, tags: list[str] | None = None) -> DefaultPluginManager:
+    def register_skill(
+        self, skill: SkillSpec, tags: list[str] | None = None
+    ) -> DefaultPluginManager:
         """A code-defined skill as its own single-capability plugin (``capability_id == name``)."""
         self._sources.append(("skill", (skill, tags or [])))
         return self
@@ -97,7 +99,9 @@ class DefaultPluginManager:
     ) -> DefaultPluginManager:
         """A deepagents SubAgent dict as its own plugin (``plugin_id`` = first dot-segment of
         ``capability_id``)."""
-        self._sources.append(("subagent", (capability_id, sub_agent, tags or [], name, description)))
+        self._sources.append(
+            ("subagent", (capability_id, sub_agent, tags or [], name, description))
+        )
         return self
 
     # ------------------------------------------------------------------ install
@@ -129,7 +133,10 @@ class DefaultPluginManager:
         for plugin_dir in sorted(p for p in base.iterdir() if p.is_dir()):
             manifest = self._manifest_loader.load_manifest(plugin_dir)
             if manifest is None:
-                logger.debug("Skipping directory (no plugin.yaml / .claude-plugin/plugin.json): %s", plugin_dir)
+                logger.debug(
+                    "Skipping directory (no plugin.yaml / .claude-plugin/plugin.json): %s",
+                    plugin_dir,
+                )
                 continue
             descriptor = self._manifest_loader.load(plugin_dir, manifest)
             if descriptor is not None:
@@ -159,41 +166,77 @@ class DefaultPluginManager:
             logger.warning("Skipping plugin '%s': %s", descriptor.plugin_id, exc)
             return
         logger.info(
-            "Installed plugin '%s' with %d capabilities", descriptor.plugin_id, len(descriptor.capabilities)
+            "Installed plugin '%s' with %d capabilities",
+            descriptor.plugin_id,
+            len(descriptor.capabilities),
         )
 
     @staticmethod
     def _install_single(
-        marketplace: Marketplace, plugin_id: str, description: str, cap: CapabilityDescriptor,
+        marketplace: Marketplace,
+        plugin_id: str,
+        description: str,
+        cap: CapabilityDescriptor,
     ) -> None:
-        marketplace.install(PluginDescriptor(
-            plugin_id=plugin_id, name=cap.name or plugin_id, version="1.0",
-            description=description, capabilities=[cap],
-        ))
+        marketplace.install(
+            PluginDescriptor(
+                plugin_id=plugin_id,
+                name=cap.name or plugin_id,
+                version="1.0",
+                description=description,
+                capabilities=[cap],
+            )
+        )
 
     def _install_tool(self, tool: BaseTool, tags: list[str], marketplace: Marketplace) -> None:
         name = _require_name(tool.name, "tool")
-        self._install_single(marketplace, name, tool.description, CapabilityDescriptor(
-            capability_id=name, plugin_id=name, type=CapabilityType.MCP_TOOL, tags=tags, tool=tool,
-        ))
+        self._install_single(
+            marketplace,
+            name,
+            tool.description,
+            CapabilityDescriptor(
+                capability_id=name,
+                plugin_id=name,
+                type=CapabilityType.MCP_TOOL,
+                tags=tags,
+                tool=tool,
+            ),
+        )
 
     def _install_skill(self, skill: SkillSpec, tags: list[str], marketplace: Marketplace) -> None:
         name = _require_name(skill.name, "skill")
-        self._install_single(marketplace, name, skill.description, CapabilityDescriptor(
-            capability_id=name, plugin_id=name, type=CapabilityType.SKILL, tags=tags, skill=skill,
-        ))
+        self._install_single(
+            marketplace,
+            name,
+            skill.description,
+            CapabilityDescriptor(
+                capability_id=name,
+                plugin_id=name,
+                type=CapabilityType.SKILL,
+                tags=tags,
+                skill=skill,
+            ),
+        )
 
     def _install_subagent(
-        self, capability_id: str, sub_agent: dict[str, Any], tags: list[str],
-        name: str | None, description: str | None, marketplace: Marketplace,
+        self,
+        capability_id: str,
+        sub_agent: dict[str, Any],
+        tags: list[str],
+        name: str | None,
+        description: str | None,
+        marketplace: Marketplace,
     ) -> None:
         capability_id = _require_name(capability_id, "sub-agent capability_id")
         plugin_id = capability_id.split(".")[0]
         cap = CapabilityDescriptor(
-            capability_id=capability_id, plugin_id=plugin_id, type=CapabilityType.SUB_AGENT,
+            capability_id=capability_id,
+            plugin_id=plugin_id,
+            type=CapabilityType.SUB_AGENT,
             name=name or sub_agent.get("name", capability_id),
             description=description or sub_agent.get("description", ""),
-            tags=tags, sub_agent=sub_agent,
+            tags=tags,
+            sub_agent=sub_agent,
         )
         self._install_single(marketplace, plugin_id, cap.description, cap)
 

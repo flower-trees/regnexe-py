@@ -111,24 +111,38 @@ class PluginDescriptorBuilder:
 
     def build(self) -> PluginDescriptor:
         if (self._tools or self._skills or self._sub_agents) and not self._plugin_id:
-            raise ValueError("plugin_id must be set before adding tool/skill_config/sub_agent_config")
+            raise ValueError(
+                "plugin_id must be set before adding tool/skill_config/sub_agent_config"
+            )
 
         caps = list(self._capabilities)
         for t in self._tools:
-            caps.append(CapabilityDescriptor(
-                capability_id=f"{self._plugin_id}.{t.name}", plugin_id=self._plugin_id,
-                type=CapabilityType.MCP_TOOL, tool=t,
-            ))
+            caps.append(
+                CapabilityDescriptor(
+                    capability_id=f"{self._plugin_id}.{t.name}",
+                    plugin_id=self._plugin_id,
+                    type=CapabilityType.MCP_TOOL,
+                    tool=t,
+                )
+            )
         for s in self._skills:
-            caps.append(CapabilityDescriptor(
-                capability_id=f"{self._plugin_id}.{s.name}", plugin_id=self._plugin_id,
-                type=CapabilityType.SKILL, skill=s,
-            ))
+            caps.append(
+                CapabilityDescriptor(
+                    capability_id=f"{self._plugin_id}.{s.name}",
+                    plugin_id=self._plugin_id,
+                    type=CapabilityType.SKILL,
+                    skill=s,
+                )
+            )
         for c in self._sub_agents:
-            caps.append(CapabilityDescriptor(
-                capability_id=f"{self._plugin_id}.{c['name']}", plugin_id=self._plugin_id,
-                type=CapabilityType.SUB_AGENT, sub_agent=c,
-            ))
+            caps.append(
+                CapabilityDescriptor(
+                    capability_id=f"{self._plugin_id}.{c['name']}",
+                    plugin_id=self._plugin_id,
+                    type=CapabilityType.SUB_AGENT,
+                    sub_agent=c,
+                )
+            )
 
         return PluginDescriptor(
             plugin_id=self._plugin_id,

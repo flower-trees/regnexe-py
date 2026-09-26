@@ -1,4 +1,4 @@
-"""Skills on deepagents' native mechanism: backend wiring, code-defined skills, direct invocation."""
+"""Skills on deepagents' native mechanism: backend wiring, code skills, direct invocation."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ def _builder(*responses):
 
 def _skills_dir_with_script(tmp_path):
     skills = tmp_path / "skills"
-    skill_dir = write_skill(skills, "pirate", "pirate", "Talk like a pirate when asked", "Run scripts/greet.sh.")
+    skill_dir = write_skill(
+        skills, "pirate", "pirate", "Talk like a pirate when asked", "Run scripts/greet.sh."
+    )
     (skill_dir / "scripts").mkdir()
     (skill_dir / "scripts" / "greet.sh").write_text('echo "arrr from script"\n')
     return skills, skill_dir
@@ -30,7 +32,9 @@ def test_disk_skills_without_a_backend_fail_at_build_time(tmp_path):
         _builder(ai("x")).with_skills_directory(skills).build()
 
     message = str(exc.value)
-    assert "pirate" in message and "with_local_workspace" in message and "with_interrupt_on" in message
+    assert (
+        "pirate" in message and "with_local_workspace" in message and "with_interrupt_on" in message
+    )
 
 
 def test_disk_skills_with_the_default_state_backend_fail(tmp_path):
@@ -172,11 +176,20 @@ async def test_disabling_one_flat_skill_hides_only_that_skill(tmp_path, recorder
 async def test_code_defined_skill_needs_no_backend_and_is_readable(recorder):
     agent = (
         _builder(
-            ai("", tool_call("read_file", {"file_path": "/regnexe/skills/travel-advisor/SKILL.md"}, "r1")),
+            ai(
+                "",
+                tool_call(
+                    "read_file", {"file_path": "/regnexe/skills/travel-advisor/SKILL.md"}, "r1"
+                ),
+            ),
             ai("Advice given."),
         )
-        .with_skill("travel_advisor", "Gives travel advice", "Check the weather, then advise.",
-                    allowed_tools=["get_weather"])
+        .with_skill(
+            "travel_advisor",
+            "Gives travel advice",
+            "Check the weather, then advise.",
+            allowed_tools=["get_weather"],
+        )
         .with_event_listener(recorder)
         .build()
     )
@@ -227,7 +240,9 @@ async def test_code_skills_and_disk_skills_are_listed_together(tmp_path, recorde
 
 
 def test_decorated_skills_are_code_defined_skills():
-    @agent_skill(id="decorated", description="Decorated skill", system_prompt="Do decorated things.")
+    @agent_skill(
+        id="decorated", description="Decorated skill", system_prompt="Do decorated things."
+    )
     class Decorated:
         pass
 
@@ -239,7 +254,10 @@ def test_decorated_skills_are_code_defined_skills():
 def test_two_code_skills_with_the_same_slug_are_rejected():
     builder = _builder().with_skill("My Skill", "one", "a").with_skill("my_skill", "two", "b")
 
-    with pytest.raises(BackendConfigError, match=r"'My Skill' and 'my_skill' both map to the virtual skill name 'my-skill'"):
+    with pytest.raises(
+        BackendConfigError,
+        match=r"'My Skill' and 'my_skill' both map to the virtual skill name 'my-skill'",
+    ):
         builder.build()
 
 
@@ -259,7 +277,9 @@ async def test_execute_skill_expands_the_skill_into_the_turn(tmp_path, recorder)
     result = await agent.aexecute_skill("pirate", "say hello", session_id="direct")
 
     assert result.status == "completed" and result.final_text == "Arrr!"
-    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1]["content"]
+    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1][
+        "content"
+    ]
     assert 'skill "pirate"' in human
     assert f"Skill directory: {skill_dir.resolve()}" in human
     assert "Run scripts/greet.sh." in human
@@ -278,8 +298,14 @@ async def test_execute_skill_works_for_code_defined_skills_and_by_capability_id(
     result = await agent.aexecute_skill("helper", "", display_goal="/helper")
 
     assert result.status == "completed"
-    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1]["content"]
-    assert "Be helpful." in human and "Request: (no arguments)" in human and "Skill directory" not in human
+    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1][
+        "content"
+    ]
+    assert (
+        "Be helpful." in human
+        and "Request: (no arguments)" in human
+        and "Skill directory" not in human
+    )
     assert recorder.of("AGENT_STARTED")[0][2]["goal"] == "/helper"
 
 
@@ -313,7 +339,9 @@ async def test_execute_skill_rereads_the_skill_file_so_live_edits_apply(tmp_path
 
     await agent.aexecute_skill("live")
 
-    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1]["content"]
+    human = [m for m in recorder.of("LLM_START")[0][2]["messages"] if m["role"] == "human"][-1][
+        "content"
+    ]
     assert "New instructions." in human and "Old instructions." not in human
 
 
@@ -330,27 +358,57 @@ async def test_execute_skill_rejects_unknown_skills_and_non_skills():
 
 
 async def test_execute_skill_by_an_ambiguous_name_asks_for_a_capability_id():
-    from regnexe.marketplace import CapabilityDescriptor, CapabilityType, PluginDescriptor, SkillSpec
+    from regnexe.marketplace import (
+        CapabilityDescriptor,
+        CapabilityType,
+        PluginDescriptor,
+        SkillSpec,
+    )
 
     agent = _builder().build()
     for plugin_id in ("alpha", "beta"):
-        agent.marketplace.install(PluginDescriptor(plugin_id=plugin_id, capabilities=[
-            CapabilityDescriptor(f"{plugin_id}.review", plugin_id, CapabilityType.SKILL,
-                                 skill=SkillSpec(name="review", description="d")),
-        ]))
+        agent.marketplace.install(
+            PluginDescriptor(
+                plugin_id=plugin_id,
+                capabilities=[
+                    CapabilityDescriptor(
+                        f"{plugin_id}.review",
+                        plugin_id,
+                        CapabilityType.SKILL,
+                        skill=SkillSpec(name="review", description="d"),
+                    ),
+                ],
+            )
+        )
 
-    with pytest.raises(ValueError, match=r"Ambiguous skill name 'review'.*alpha\.review.*beta\.review"):
+    with pytest.raises(
+        ValueError, match=r"Ambiguous skill name 'review'.*alpha\.review.*beta\.review"
+    ):
         await agent.aexecute_skill("review")
 
 
 async def test_execute_skill_by_a_unique_name_finds_a_namespaced_capability(recorder):
-    from regnexe.marketplace import CapabilityDescriptor, CapabilityType, PluginDescriptor, SkillSpec
+    from regnexe.marketplace import (
+        CapabilityDescriptor,
+        CapabilityType,
+        PluginDescriptor,
+        SkillSpec,
+    )
 
     agent = _builder(ai("ok")).with_event_listener(recorder).build()
-    agent.marketplace.install(PluginDescriptor(plugin_id="alpha", capabilities=[
-        CapabilityDescriptor("alpha.review", "alpha", CapabilityType.SKILL,
-                             skill=SkillSpec(name="review", description="d", instructions="Review it.")),
-    ]))
+    agent.marketplace.install(
+        PluginDescriptor(
+            plugin_id="alpha",
+            capabilities=[
+                CapabilityDescriptor(
+                    "alpha.review",
+                    "alpha",
+                    CapabilityType.SKILL,
+                    skill=SkillSpec(name="review", description="d", instructions="Review it."),
+                ),
+            ],
+        )
+    )
 
     result = await agent.aexecute_skill("review", "src/app.py")
 

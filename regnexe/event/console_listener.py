@@ -55,7 +55,9 @@ class ConsoleEventListener(AbstractEventListener):
                     tool_call_id = msg.get("tool_call_id")
 
                     if role == "system" and not self._show_system:
-                        print(f"  [{role}] <{len(content)} chars — set show_system_prompt=True to display>")
+                        print(
+                            f"  [{role}] <{len(content)} chars — set show_system_prompt=True to display>"
+                        )
                         continue
 
                     preview = self._truncate(content)

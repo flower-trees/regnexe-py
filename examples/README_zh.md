@@ -44,8 +44,8 @@ python examples/01_weather_example.py
 | 类型 | Builder 方法 | deepagents 映射 | Java 对应 |
 |------|-------------|-----------------|-----------|
 | `MCP_TOOL` | `.with_tool(*工具)` 或 `.with_plugin(实例)` | `tools=` | Plugin Tool |
-| `SKILL` | `.with_skill(capability_id, sub_agent, ...)` | `subagents=`，带专属 system_prompt，不允许传 `model` 键 | SkillConfig |
-| `SKILL`（文件） | `.with_skill_dir(capability_id, name, desc, 路径)` 或 `.with_directory(路径)` | `skills=` | SKILL.md |
+| `SKILL`（代码） | `.with_skill(name, description, instructions, ...)` 或 `@agent_skill` | 内存 backend 里的虚拟 `SKILL.md`，在主 Agent 中运行 | SkillConfig |
+| `SKILL`（文件） | `.with_skills_directory(路径)` 或 `.with_directory(路径)`（插件的 `skills/`） | 真实的 `SKILL.md` 目录，作为 `skills=` 传入；需要 `.with_local_workspace(...)` / `.with_backend(...)` | SKILL.md |
 | `SUB_AGENT` | `.with_subagent(capability_id, sub_agent, ...)` | `subagents=`，`sub_agent["model"]` 可以和父 Agent 不同 | SubAgent |
 
 ## 三层记忆说明

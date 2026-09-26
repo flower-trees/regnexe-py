@@ -5,7 +5,15 @@ from __future__ import annotations
 import pytest
 from langchain_core.tools import StructuredTool
 
-from regnexe import RegnexeAgentBuilder, SimpleMarketplace, SkillSpec, agent_skill, agent_subagent, agent_tool, plugin
+from regnexe import (
+    RegnexeAgentBuilder,
+    SimpleMarketplace,
+    SkillSpec,
+    agent_skill,
+    agent_subagent,
+    agent_tool,
+    plugin,
+)
 from regnexe.marketplace import (
     CapabilityDescriptor,
     CapabilityType,
@@ -56,7 +64,9 @@ def _market(*instances) -> SimpleMarketplace:
 
 def _tool_cap(plugin_id: str, name: str) -> CapabilityDescriptor:
     tool = StructuredTool.from_function(func=lambda: "ok", name=name, description=f"{name} tool")
-    return CapabilityDescriptor(f"{plugin_id}.{name}", plugin_id, CapabilityType.MCP_TOOL, tool=tool)
+    return CapabilityDescriptor(
+        f"{plugin_id}.{name}", plugin_id, CapabilityType.MCP_TOOL, tool=tool
+    )
 
 
 # ---------------------------------------------------------------- decorated plugins
@@ -74,12 +84,18 @@ def test_plugin_registers_tool_and_nested_skill():
     assert skill.plugin_id == "weather"
     assert skill.tags == ["travel"]
     assert skill.skill == SkillSpec(
-        name="advisor", description="Travel advice", instructions="Advise on travel.",
+        name="advisor",
+        description="Travel advice",
+        instructions="Advise on travel.",
         allowed_tools=["weather.get_weather"],
     )
 
     (plugin_desc,) = mp.list_enabled()
-    assert (plugin_desc.name, plugin_desc.version, plugin_desc.tags) == ("Weather Plugin", "2.0", ["w"])
+    assert (plugin_desc.name, plugin_desc.version, plugin_desc.tags) == (
+        "Weather Plugin",
+        "2.0",
+        ["w"],
+    )
 
 
 def test_standalone_skill_and_subagent_use_their_id_as_capability_id():
@@ -125,20 +141,26 @@ def test_duplicate_capability_id_within_one_plugin_is_rejected():
         plugin_id="bar",
         capabilities=[
             _tool_cap("bar", "foo"),
-            CapabilityDescriptor("bar.foo", "bar", CapabilityType.SKILL, skill=SkillSpec(name="foo")),
+            CapabilityDescriptor(
+                "bar.foo", "bar", CapabilityType.SKILL, skill=SkillSpec(name="foo")
+            ),
         ],
     )
 
     with pytest.raises(PluginConflictError, match="bar.foo"):
         mp.install(plugin_desc)
 
-    assert mp.list_enabled() == []      # nothing half-installed
+    assert mp.list_enabled() == []  # nothing half-installed
 
 
 def test_distinct_capability_ids_within_one_plugin_install():
     mp = SimpleMarketplace()
 
-    mp.install(PluginDescriptor(plugin_id="bar", capabilities=[_tool_cap("bar", "foo"), _tool_cap("bar", "baz")]))
+    mp.install(
+        PluginDescriptor(
+            plugin_id="bar", capabilities=[_tool_cap("bar", "foo"), _tool_cap("bar", "baz")]
+        )
+    )
 
     assert mp.find("bar.foo") is not None and mp.find("bar.baz") is not None
 
@@ -161,8 +183,12 @@ def test_capability_id_clash_across_plugins_is_rejected():
 
 def test_manager_skips_a_clashing_plugin_and_keeps_the_first(caplog):
     mp = SimpleMarketplace()
-    first = PluginDescriptor(plugin_id="demo", description="first", capabilities=[_tool_cap("demo", "t")])
-    second = PluginDescriptor(plugin_id="demo", description="second", capabilities=[_tool_cap("demo", "t")])
+    first = PluginDescriptor(
+        plugin_id="demo", description="first", capabilities=[_tool_cap("demo", "t")]
+    )
+    second = PluginDescriptor(
+        plugin_id="demo", description="second", capabilities=[_tool_cap("demo", "t")]
+    )
 
     with caplog.at_level("WARNING", logger="regnexe.marketplace"):
         mp.load(DefaultPluginManager().register_descriptor(first).register_descriptor(second))
@@ -218,10 +244,14 @@ def test_capability_fills_name_and_description_from_its_backing_object():
     cap = _tool_cap("p", "greet")
     assert (cap.name, cap.description) == ("greet", "greet tool")
 
-    skill = CapabilityDescriptor("s", "s", CapabilityType.SKILL, skill=SkillSpec(name="sk", description="d"))
+    skill = CapabilityDescriptor(
+        "s", "s", CapabilityType.SKILL, skill=SkillSpec(name="sk", description="d")
+    )
     assert (skill.name, skill.description) == ("sk", "d")
 
-    sub = CapabilityDescriptor("a", "a", CapabilityType.SUB_AGENT, sub_agent={"name": "ag", "description": "x"})
+    sub = CapabilityDescriptor(
+        "a", "a", CapabilityType.SUB_AGENT, sub_agent={"name": "ag", "description": "x"}
+    )
     assert (sub.name, sub.description) == ("ag", "x")
 
 
@@ -236,7 +266,10 @@ def test_plugin_descriptor_builder_wraps_raw_objects():
     tool = StructuredTool.from_function(func=lambda: "ok", name="t", description="d")
 
     built = (
-        PluginDescriptor.builder().plugin_id("p").name("P").version("3")
+        PluginDescriptor.builder()
+        .plugin_id("p")
+        .name("P")
+        .version("3")
         .tool(tool)
         .skill_config(SkillSpec(name="sk", description="d", instructions="i"))
         .sub_agent_config({"name": "ag", "description": "x", "system_prompt": "p"})
@@ -245,7 +278,9 @@ def test_plugin_descriptor_builder_wraps_raw_objects():
 
     assert [c.capability_id for c in built.capabilities] == ["p.t", "p.sk", "p.ag"]
     assert [c.type for c in built.capabilities] == [
-        CapabilityType.MCP_TOOL, CapabilityType.SKILL, CapabilityType.SUB_AGENT,
+        CapabilityType.MCP_TOOL,
+        CapabilityType.SKILL,
+        CapabilityType.SUB_AGENT,
     ]
 
 
@@ -263,7 +298,11 @@ def test_builder_requires_a_model():
 
 
 def test_duplicate_code_defined_registration_fails_loudly():
-    builder = RegnexeAgentBuilder().with_model(ScriptedChatModel(responses=[])).with_skill("dup", "first", "one")
+    builder = (
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[]))
+        .with_skill("dup", "first", "one")
+    )
 
     with pytest.raises(PluginConflictError, match="dup"):
         builder.with_skill("dup", "second", "two")
@@ -279,7 +318,8 @@ def test_builder_registration_order_decides_which_decorated_duplicate_wins():
         pass
 
     agent = (
-        RegnexeAgentBuilder().with_model(ScriptedChatModel(responses=[]))
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[]))
         .with_plugin(First(), Second())
         .build()
     )
@@ -290,7 +330,9 @@ def test_builder_registration_order_decides_which_decorated_duplicate_wins():
 def test_with_tool_uses_the_tool_name_as_capability_id():
     tool = StructuredTool.from_function(func=lambda: "ok", name="ping", description="Ping")
 
-    agent = RegnexeAgentBuilder().with_model(ScriptedChatModel(responses=[])).with_tool(tool).build()
+    agent = (
+        RegnexeAgentBuilder().with_model(ScriptedChatModel(responses=[])).with_tool(tool).build()
+    )
 
     assert agent.marketplace.resolve("ping").tool is tool
 
@@ -306,7 +348,7 @@ async def test_agent_rebuilds_its_graph_when_the_marketplace_changes(recorder):
     first_graph = agent._deep_agent
 
     await agent.ainvoke("hi", session_id="s1")
-    assert agent._deep_agent is first_graph          # unchanged marketplace -> reused
+    assert agent._deep_agent is first_graph  # unchanged marketplace -> reused
 
     agent.marketplace.disable("weather")
     await agent.ainvoke("hi again", session_id="s2")
@@ -331,22 +373,35 @@ async def test_disabled_plugin_tools_are_not_offered_to_the_model():
 
 
 async def test_subagent_tools_can_name_marketplace_tools(recorder):
-    main = ScriptedChatModel(responses=[
-        ai("", tool_call("task", {"description": "weather in X", "subagent_type": "helper"}, "t1")),
-        ai("All done."),
-    ])
-    sub = ScriptedChatModel(responses=[
-        ai("", tool_call("get_weather", {"city": "X"}, "s1")),
-        ai("sunny"),
-    ])
+    main = ScriptedChatModel(
+        responses=[
+            ai(
+                "",
+                tool_call("task", {"description": "weather in X", "subagent_type": "helper"}, "t1"),
+            ),
+            ai("All done."),
+        ]
+    )
+    sub = ScriptedChatModel(
+        responses=[
+            ai("", tool_call("get_weather", {"city": "X"}, "s1")),
+            ai("sunny"),
+        ]
+    )
     agent = (
         RegnexeAgentBuilder()
         .with_model(main)
         .with_plugin(WeatherPlugin())
-        .with_subagent("helper", {
-            "name": "helper", "description": "Helps", "system_prompt": "Help.",
-            "tools": ["get_weather"], "model": sub,
-        })
+        .with_subagent(
+            "helper",
+            {
+                "name": "helper",
+                "description": "Helps",
+                "system_prompt": "Help.",
+                "tools": ["get_weather"],
+                "model": sub,
+            },
+        )
         .with_event_listener(recorder)
         .build()
     )
@@ -363,8 +418,10 @@ def test_subagent_with_unknown_tool_name_fails_at_build_time():
     builder = (
         RegnexeAgentBuilder()
         .with_model(ScriptedChatModel(responses=[]))
-        .with_subagent("helper", {"name": "helper", "description": "d", "system_prompt": "p",
-                                  "tools": ["missing"]})
+        .with_subagent(
+            "helper",
+            {"name": "helper", "description": "d", "system_prompt": "p", "tools": ["missing"]},
+        )
     )
 
     with pytest.raises(ValueError, match="not found in the marketplace"):

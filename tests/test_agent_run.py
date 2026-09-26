@@ -27,10 +27,13 @@ def _weather_agent(recorder, responses):
 
 
 async def test_tool_call_run(recorder, check_golden):
-    agent = _weather_agent(recorder, [
-        ai("", tool_call("get_weather", {"city": "Beijing"}, "c1")),
-        ai("Beijing is sunny."),
-    ])
+    agent = _weather_agent(
+        recorder,
+        [
+            ai("", tool_call("get_weather", {"city": "Beijing"}, "c1")),
+            ai("Beijing is sunny."),
+        ],
+    )
 
     result = await agent.ainvoke("weather in Beijing?", app_id="a", user_id="u", session_id="s")
 
@@ -50,9 +53,12 @@ async def test_tool_call_run(recorder, check_golden):
 
 
 async def test_llm_events_carry_usage(recorder):
-    agent = _weather_agent(recorder, [
-        ai("hello", usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}),
-    ])
+    agent = _weather_agent(
+        recorder,
+        [
+            ai("hello", usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}),
+        ],
+    )
 
     await agent.ainvoke("hi")
 
@@ -87,7 +93,7 @@ async def test_different_sessions_are_isolated(recorder):
 
 
 async def test_model_error_becomes_error_result(recorder):
-    agent = _weather_agent(recorder, [])   # exhausted script -> model raises
+    agent = _weather_agent(recorder, [])  # exhausted script -> model raises
 
     result = await agent.ainvoke("hi")
 
@@ -98,24 +104,39 @@ async def test_model_error_becomes_error_result(recorder):
 
 async def test_subagent_with_private_tool_events(recorder, check_golden):
     estimate = StructuredTool.from_function(
-        func=lambda days: f"{days} days: 1200 CNY", name="estimate_cost",
+        func=lambda days: f"{days} days: 1200 CNY",
+        name="estimate_cost",
         description="Estimate total cost of a trip",
     )
-    main = ScriptedChatModel(responses=[
-        ai("", tool_call("task", {"description": "cost of 3 days", "subagent_type": "estimator"}, "t1")),
-        ai("Total is 1200 CNY."),
-    ])
-    sub = ScriptedChatModel(responses=[
-        ai("", tool_call("estimate_cost", {"days": 3}, "s1")),
-        ai("3 days: 1200 CNY"),
-    ])
+    main = ScriptedChatModel(
+        responses=[
+            ai(
+                "",
+                tool_call(
+                    "task", {"description": "cost of 3 days", "subagent_type": "estimator"}, "t1"
+                ),
+            ),
+            ai("Total is 1200 CNY."),
+        ]
+    )
+    sub = ScriptedChatModel(
+        responses=[
+            ai("", tool_call("estimate_cost", {"days": 3}, "s1")),
+            ai("3 days: 1200 CNY"),
+        ]
+    )
     agent = (
         RegnexeAgentBuilder()
         .with_model(main)
         .with_subagent(
             "estimator",
-            {"name": "estimator", "description": "Estimates trip cost",
-             "system_prompt": "You estimate costs.", "tools": [estimate], "model": sub},
+            {
+                "name": "estimator",
+                "description": "Estimates trip cost",
+                "system_prompt": "You estimate costs.",
+                "tools": [estimate],
+                "model": sub,
+            },
         )
         .with_event_listener(recorder)
         .build()
@@ -143,9 +164,11 @@ async def test_subagent_with_private_tool_events(recorder, check_golden):
 
 @pytest.mark.filterwarnings("error::DeprecationWarning")
 def test_sync_invoke_works_repeatedly_without_deprecation_warnings():
-    agent = RegnexeAgentBuilder().with_model(
-        ScriptedChatModel(responses=[ai("first"), ai("second")])
-    ).build()
+    agent = (
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[ai("first"), ai("second")]))
+        .build()
+    )
 
     assert agent.invoke("one", session_id="sync").final_text == "first"
     assert agent.invoke("two", session_id="sync").final_text == "second"
@@ -154,15 +177,20 @@ def test_sync_invoke_works_repeatedly_without_deprecation_warnings():
 def test_sync_resume_after_interrupt():
     sent: list[str] = []
     send = StructuredTool.from_function(
-        func=lambda to: sent.append(to) or f"sent to {to}", name="send_email",
+        func=lambda to: sent.append(to) or f"sent to {to}",
+        name="send_email",
         description="Send an email",
     )
     agent = (
         RegnexeAgentBuilder()
-        .with_model(ScriptedChatModel(responses=[
-            ai("", tool_call("send_email", {"to": "bob"}, "c1")),
-            ai("Done."),
-        ]))
+        .with_model(
+            ScriptedChatModel(
+                responses=[
+                    ai("", tool_call("send_email", {"to": "bob"}, "c1")),
+                    ai("Done."),
+                ]
+            )
+        )
         .with_tool(send)
         .with_interrupt_on({"send_email": True})
         .build()

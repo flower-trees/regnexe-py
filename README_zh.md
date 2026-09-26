@@ -128,6 +128,7 @@ deepagents 是编排引擎。regnexe-py 是围绕这个引擎构建的应用框�
 | 注册业务工具 | 手动创建并传入 tools | `with_tool(...)`，或在类上用 `@plugin`/`@agent_tool` |
 | 混合工具、Skill、子 Agent | 自己维护多个列表 | 通过统一 Builder 和 Marketplace 注册所有能力 |
 | 把混合能力打包到同一个 id 下 | 各自单独构造 | 一个 `PluginDescriptor`，装着多个 `CapabilityDescriptor`，共用一个 `plugin_id` |
+| 以文件形式分发 skill 和插件 | 自己接 backend 和 skill 路径 | manifest 插件、`skills/<name>/SKILL.md`、按内容哈希的安装缓存、按作用域的 `enabled.yml` |
 | 保留用户/会话身份 | 自己设计 thread 命名规则 | 显式使用 `app_id`、`user_id`、`session_id` |
 | 复用历史任务结果 | 自己实现存储和 Prompt 注入 | `TaskResultStore` 注入近期跨会话任务摘要 |
 | 观察执行过程 | 直接消费 graph events | 接入 `AgentEventListener`，获得结构化 LLM/Tool/Agent 事件 |
@@ -144,12 +145,12 @@ deepagents 是编排引擎。regnexe-py 是围绕这个引擎构建的应用框�
 单次工具调用能做的事有限。两种更丰富的能力类型可以组合出多步行为，它们的设计取舍刻意相反。
 代码见 [`examples/readme/02_skill_vs_subagent.py`](examples/readme/02_skill_vs_subagent.py)。
 
-### Skill（`with_skill`）—— 继承父 Agent 的模型，共享工具
+### Skill（`with_skill`）—— 主 Agent 自己照着执行的说明
 
-Skill 的 `sub_agent` 字典里根本没有 `model` 键——`install_skill_agent()` 一旦发现传了这个
-键就会报错。Skill **永远继承父 Agent 的模型**，它的 `tools` 必须是已经在市场中注册的能力
-id（`str`）——只能借用，不能拥有。适合那种需要和主 Agent 共用模型、保持轻量、可重复调用的
-子工作流。
+Skill 是“知识加工作流”，不是另一个 Agent。它的名字和描述会列在系统提示词里；任务匹配时，模型
+按需读取 Skill 的说明（渐进式披露，基于 deepagents 原生的 skills 机制），然后**在自己的上下文
+里、用同一个模型、用它已有的全部工具**照着执行。适合那种需要和主 Agent 共用模型、保持轻量、
+可重复调用的工作流。
 
 ```python
 from langchain_core.tools import tool
@@ -161,28 +162,25 @@ def get_weather(city: str) -> str:
     return "北京：晴，22°C，空气质量优。"
 
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": (
-        "调用 get_weather 查询用户提到的城市，根据当前天气给出户外活动建议。"
-        "TRIGGER: 用户询问天气是否适合户外活动时使用。"
-    ),
-    "system_prompt": (
-        "你是一个户外活动顾问。\n"
-        "1. 调用 get_weather 查询用户提到的城市。\n"
-        "2. 根据结果给出简短、直接的“去/不去”建议。"
-    ),
-    "tools": ["get_weather"],   # 按 id 借用，不是自己拥有
-}
-
 agent = (
     RegnexeAgentBuilder()
     .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-    .with_tool(get_weather)                          # Skill 借用的工具必须先注册
-    .with_skill("travel.travel_advisor", travel_advisor)
+    .with_tool(get_weather)                          # 普通工具
+    .with_skill(
+        "travel_advisor",
+        "调用 get_weather 查询用户提到的城市，根据当前天气给出户外活动建议。"
+        "TRIGGER: 用户询问天气是否适合户外活动时使用。",
+        "你是一个户外活动顾问。\n"
+        "1. 调用 get_weather 查询用户提到的城市。\n"
+        "2. 根据结果给出简短、直接的“去/不去”建议。",
+        allowed_tools=["get_weather"],               # 仅作提示——从不构成限制
+    )
     .build()
 )
 ```
+
+`with_skill` 不需要磁盘访问：说明文本会以虚拟 `SKILL.md` 的形式暴露给模型。Skill 也可以放在磁盘
+上，作为真实的 `SKILL.md` 目录，带上参考文档和可运行脚本——见[第 4 节](#4-磁盘上的插件与-skill)。
 
 ### Sub-Agent（`with_subagent`）—— 自带模型和私有工具
 
@@ -227,9 +225,10 @@ agent = (
 
 | | Skill | Sub-Agent |
 |---|---|---|
-| 模型 | 永远继承父 Agent | 自己的 `BaseChatModel`，或继承 |
-| 工具 | 按能力 id 借用（`tools: [str]`） | 私有（`tools: [BaseTool]`），外部不可见 |
-| 适合场景 | 和主 Agent 紧密耦合、需要省成本的可重复子工作流 | 需要隔离或独立模型的独立子任务 |
+| 运行位置 | 主 Agent 自己的上下文 | 自己独立隔离的上下文 |
+| 模型 | 主 Agent 的 | 自己的 `BaseChatModel` / `"vendor:model"`，或继承 |
+| 工具 | 主 Agent 拥有的全部工具（`allowed_tools` 仅作提示） | 私有（`tools: [BaseTool]`）和/或按名字共享（`tools: ["get_weather"]`） |
+| 适合场景 | 和主 Agent 紧密耦合的可重复工作流、领域知识 | 需要隔离、私有工具集或独立模型的独立子任务 |
 
 ---
 
@@ -245,15 +244,14 @@ agent = (
 [`examples/readme/03_plugin_packaging.py`](examples/readme/03_plugin_packaging.py)。
 
 ```python
-from regnexe.market.simple_marketplace import SimpleMarketplace
-from regnexe.plugin.descriptor import PluginDescriptor
+from regnexe import SimpleMarketplace, SkillSpec
+from regnexe.marketplace import PluginDescriptor
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": "根据当前天气给出户外活动建议。",
-    "system_prompt": "调用 get_weather，再给出去/不去跑步的建议。",
-    "tools": ["trip-plugin.get_weather"],   # 完整能力 id，按 id 借用，不是自己拥有
-}
+travel_advisor = SkillSpec(
+    name="travel_advisor",
+    description="根据当前天气给出户外活动建议。",
+    instructions="调用 get_weather，再给出去/不去跑步的建议。",
+)
 
 expense_estimator = {
     "name": "expense_estimator",
@@ -286,9 +284,9 @@ agent = (
 )
 ```
 
-> Skill 的 `tools` 必须引用工具的**完整**能力 id。如果 tool 和 skill 共用同一个
-> `plugin_id`，这里的 id 就是 `"trip-plugin.get_weather"`，不是裸的 `"get_weather"`。
-> `skill_config()` 一旦发现传了 `"model"` 键就会报错——Skill 永远继承父 Agent 的模型。
+> 能力 id 在整个市场里必须唯一。`install()` 会拒绝 id 已被占用的插件，也会拒绝自己内部重复 id
+> 的插件（比如同一个插件里的 `tools/foo` 和 `skills/foo`，两者都是 `"<plugin_id>.foo"`），
+> 而不是悄悄覆盖。
 
 ---
 
@@ -298,7 +296,7 @@ agent = (
 `@agent_subagent`——第 1 节里同样的 Skill 和 Sub-Agent，只是用装饰器代替原始字典——可以作为
 这个 `@plugin` 类的内部类嵌套进去，全部打包在同一个 `plugin_id` 下：一次
 `with_plugin(WeatherPlugin())` 调用就能同时注册两个 tool、一个 skill 和一个 subagent。
-`@agent_skill` 是纯标记装饰器（Skill 永远不拥有工具，不需要任何方法）；`@agent_subagent`
+`@agent_skill` 是纯标记装饰器，它的 `system_prompt` 会成为 Skill 的说明（Skill 永远不拥有工具，不需要任何方法）；`@agent_subagent`
 复用 `@agent_tool` 来声明私有工具，跟外层 `@plugin` 扫描 MCP_TOOL 的方式完全一样——唯一的
 区别是最终生成的能力类型。代码见
 [`examples/readme/04_plugin_decorator.py`](examples/readme/04_plugin_decorator.py)。
@@ -307,7 +305,8 @@ agent = (
 from regnexe import agent_skill, agent_subagent, agent_tool, plugin
 
 
-@plugin(id="weather", name="Weather Plugin", description="天气、出行建议与费用估算")
+@plugin(id="weather", name="Weather Plugin", description="天气、出行建议与费用估算",
+        version="1.0", tags=["weather"])
 class WeatherPlugin:
     @agent_tool("Get today's weather for a city.", tags=["weather"])
     def get_weather(self, city: str) -> str:
@@ -324,7 +323,7 @@ class WeatherPlugin:
             "TRIGGER: 用户询问天气是否适合户外活动时使用。"
         ),
         system_prompt="调用 get_weather，再给出去/不去跑步的建议。",
-        allowed_tools=["weather.get_weather"],   # 插件内的完整能力 id
+        allowed_tools=["get_weather"],           # 仅作提示
     )
     class TravelAdvisorSkill:
         pass   # 不需要 @agent_tool 方法——Skill 不能拥有私有工具。
@@ -355,63 +354,105 @@ agent = (
 
 ---
 
-## 4. 文件系统目录加载
+## 4. 磁盘上的插件与 Skill
 
-适合运维管理、热插拔的能力——不需要任何 Python 类或装饰器，纯靠磁盘上的文件：
+适合运维管理、热插拔的能力——不需要任何 Python 类或装饰器，纯靠文件。两种磁盘约定，都兼容
+Claude Code 的目录布局：
+
+**Manifest 插件**（`with_directory`）——一个包含工具、skill 和子 Agent 的包：
 
 ```
-weather-plugin/
-  plugin.yaml          <- 元数据目录条目（MCP_TOOL 描述）
-  SKILL.md              <- 带 YAML frontmatter 的 skill 内容
+plugins/
+  weather-plugin/
+    plugin.yaml            <- manifest（或 Claude Code 风格的 .claude-plugin/plugin.json）
+    tools/
+      get_weather.py       <- 脚本工具：以子进程运行；可选的 get_weather.yaml 旁路描述
+    skills/
+      advisor/SKILL.md     <- skill
+    subagents/
+      analyst/AGENT.md     <- 子 Agent（name、description、model、tools + 提示词正文）
 ```
+
+**散装 Skill**（`with_skills_directory`）——`skills/<name>/SKILL.md`，无需 manifest，实时读取
+（改了 `SKILL.md`，下一次运行就能看到）。每个目录本身就是一个插件，能力 id 就是目录名。
 
 ```python
 agent = (
     RegnexeAgentBuilder()
     .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-    .with_directory("/opt/regnexe-plugins/weather-plugin")
+    .with_directory("/opt/regnexe-plugins")            # manifest 插件
+    .with_skills_directory("~/.rex/skills")            # 散装 skill
+    .with_local_workspace("/opt/regnexe-plugins")      # 见下面“Skill 需要 backend”
     .build()
 )
 ```
 
-`with_directory()` 会扫描 `SKILL.md` 和 `plugin.yaml`/`plugin.yml`，都注册成
-`CapabilityDescriptor`——和其他加载方式一样可以被市场搜索和解析。代码见
+能力 id 形如 `"<plugin_id>.<name>"`（`weather-plugin.advisor`）；`plugin_id` 取 manifest 的
+`pluginId`，没有则用目录名。来源按调用顺序安装，同一个 id 先注册的生效——后面冲突的会被跳过，
+并在 `regnexe.marketplace` 日志里给出警告。代码见
 [`examples/readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py)。
 
-> **当前限制**：只有图构建时配置了 `FilesystemBackend(root_dir=...)`，deepagents 才会从真实
-> 磁盘读取 `SKILL.md` 的内容。`RegnexeAgent` 目前还没有接上这个配置，所以目录加载的 skill
-> 今天只是注册成功、可搜索、可解析，还没有接入真实 Agent 运行——这点不同于 `with_skill()`，
-> 它的 `system_prompt` 是直接在进程内生效的。今天要用一个真正可执行的 skill，请用
-> `with_skill()`；把 `with_directory()` 当作能力目录来用。
+### Skill 需要 backend
 
-<details>
-<summary>文件格式参考</summary>
+deepagents 会把 skill 的名字和描述列进系统提示词，模型再通过 Agent 的 **backend** 按需读取
+`SKILL.md`，以及它旁边的 `references/`、`scripts/`。deepagents 默认的 backend 是内存型的，看不到
+磁盘上的文件。所以磁盘 skill 必须配一个能访问磁盘的 backend；注册了磁盘 skill 却没配时，
+`build()` 会抛出 `BackendConfigError`（而不是悄悄地什么都列不出来）：
 
-**`plugin.yaml`**
-```yaml
-plugin_id: weather-plugin
-capabilities:
-  - capability_id: weather-plugin.get_weather
-    type: mcp_tool
-    name: get_weather
-    description: "Get today's weather for a city"
-    tags: [weather]
+```python
+.with_local_workspace(root_dir)                 # LocalShellBackend：读写文件并且能运行脚本
+.with_local_workspace(root_dir, shell=False)    # FilesystemBackend：只读写文件，脚本无法运行
+.with_backend(my_backend)                       # 或者传入你自己的 deepagents backend
 ```
 
-**`SKILL.md`**
-```markdown
----
-name: advisor
-plugin_id: weather-plugin
-capability_id: weather-plugin.advisor
-description: "Outdoor activity advisor. TRIGGER: when the user asks about outdoor plans."
-tags: [weather]
----
-You are a weather advisor. Given the user's question about an outdoor activity,
-recommend whether to go, plus one practical tip.
+> **安全提示。** 磁盘 backend 会让模型读写本地文件，shell 版本还允许它以你的权限运行任意命令——
+> skill 脚本正是靠这个才能运行。路径级的 `permissions=` 规则管不住 shell。请搭配
+> `with_interrupt_on({"execute": True, "write_file": True})` 做人工审批，并且不要对不可信输入开启。
+> 默认（不配 backend）完全没有磁盘访问，这正是服务端 Agent 想要的；代码定义的 skill
+> （`with_skill`、`@agent_skill`）在这种模式下照常可用。
+
+### 安装插件：缓存与 `enabled.yml`
+
+`PluginCacheInstaller` 把插件复制进按内容寻址的缓存（`<marketplace>/cache/<plugin-id>/<hash>/`，
+带一个 `CURRENT` 指针），也可以卸载；`enabled.yml` 按作用域开关已安装的插件（禁用不等于卸载）：
+
+```python
+from pathlib import Path
+
+from regnexe import Scope
+from regnexe.marketplace.loader import PluginCacheInstaller
+from regnexe.marketplace.scope import EnabledStateWriter
+
+installer = PluginCacheInstaller()
+market = Path.home() / ".rex" / "marketplaces" / "default"
+installer.install("/path/to/weather-plugin", market)                  # 幂等，按哈希寻址
+EnabledStateWriter().set_enabled(Path.home() / ".rex" / "enabled.yml", "weather-plugin@default", False)
+
+agent = (
+    RegnexeAgentBuilder()
+    .with_model(model)
+    .with_plugin_directory(*[installer.resolve_current(market, i) for i in installer.list_installed_ids(market)])
+    .with_enabled_state(
+        {Scope.USER: Path.home() / ".rex" / "enabled.yml", Scope.PROJECT: ".rex/enabled.yml"},
+        priority_order=[Scope.USER, Scope.PROJECT],     # 优先级从低到高：项目覆盖用户
+    )
+    .build()
+)
 ```
 
-</details>
+`agent.marketplace.enable(id)` / `.disable(id)` 在运行时也可用，Agent 会在下一次运行时重建图。
+没有出现在任何 `enabled.yml` 里的插件默认启用。
+
+### 直接调用 skill
+
+对于 `/skill名 参数` 这样的命令，`execute_skill` 会把 skill 的说明展开进当前这一轮——同一个会话、
+同样的工具，不需要单独的执行器。模型会被告知 skill 所在目录，随附文件因此能正确解析：
+
+```python
+result = await agent.aexecute_skill("advisor", "今天北京适合跑步吗？", session_id="s1")
+```
+
+`agent.list_capabilities(CapabilityType.SKILL)` 可以列出可用的 skill。
 
 ---
 
@@ -429,10 +470,11 @@ candidates = marketplace.search("查询北京今天的天气")   # v1：query �
 resolved = marketplace.resolve("weather-plugin.get_weather")
 ```
 
-`Marketplace` 协议只定义了 `install`/`search`/`resolve`——但 `RegnexeAgent` 的图构建逻辑
-还会内部调用 `split_by_type()`，这个方法不在协议里。最简单的换底层存储方式（数据库表、
-向量索引、租户隔离服务）就是继承 `SimpleMarketplace`，重写
-`install()`/`search()`/`resolve()`，`split_by_type()` 直接继承拿来用：
+`Marketplace` 协议包含 `install`/`uninstall`/`enable`/`disable`/`search`/`resolve`/`find`/
+`list_enabled`/`load`，外加一个每次变更都会变化的 `version`（Agent 据此重建图）。最简单的换底层
+存储方式（数据库表、向量索引、租户隔离服务）就是继承 `SimpleMarketplace`，只重写你需要的方法。
+被禁用的插件对 `search`、`find`、`resolve` 不可见。请在 `with_plugin()`/`with_tool()` 之前调用
+`with_marketplace()`，因为更早注册的能力仍留在之前的 marketplace 里：
 
 ```python
 class InMemoryDbMarketplace(SimpleMarketplace):
@@ -506,10 +548,11 @@ agent = (
 )
 ```
 
-`TOOL_CALLED`/`TOOL_RESULT` 会按能力注册时的 `CapabilityType`（`mcp_tool`、`skill`、
-`subagent`）打上 `"<类型>:<名字>"` 前缀——Skill/Sub-Agent 的调用直接显示它自己的名字，而不是
-deepagents 内部的 `"task"` 工具；在这个 Skill/Sub-Agent 自己执行过程**内部**发生的工具调用，
-会额外加一个 `[<类型>:<名字>]` 前缀，把嵌套关系标出来：
+`TOOL_CALLED`/`TOOL_RESULT` 会按能力注册时的 `CapabilityType`（`mcp_tool`、`subagent`）打上
+`"<类型>:<名字>"` 前缀——Sub-Agent 的调用直接显示它自己的名字，而不是 deepagents 内部的
+`"task"` 工具；在这个 Sub-Agent 自己执行过程**内部**发生的工具调用，会额外加一个
+`[<类型>:<名字>]` 前缀，把嵌套关系标出来（Skill 跑在主 Agent 里，所以它的活动表现为普通的工具调用，
+比如对它的 `SKILL.md` 做 `read_file`）：
 
 ```
 [TOOL  ▶] subagent:expense_estimator  input="Estimate a 3-day business trip budget in Shanghai."
@@ -520,6 +563,18 @@ deepagents 内部的 `"task"` 工具；在这个 Skill/Sub-Agent 自己执行过
 
 如果一个工具没有 `<类型>:` 前缀（比如上面的 `estimate_trip_cost`），说明它没有以这个名字注册成
 市场能力——这正是 Sub-Agent **私有** `tools` 该有的样子，它们本来就故意不注册进市场。
+
+只要模型返回了用量信息，每次运行还会发出 Token 统计事件：
+
+| 事件 | 时机 | 数据 |
+|---|---|---|
+| `TASK_TOKEN_SUMMARY` | 每次运行一次，在 `AGENT_COMPLETED` 之前 | `llm_calls`、`input_tokens`、`output_tokens`、`total_tokens`、`cache_read_tokens`、`reasoning_tokens`，以及按子 Agent 汇总的 `by_capability` |
+| `CAPABILITY_TOKEN_USAGE` | 子 Agent 内部每发生一次 LLM 调用 | `usage`、`capability_type`；事件名是子 Agent 的名字 |
+
+同样的汇总也在 `result.metadata["usage"]` 里。和 regnexe-agent（Java）相比，事件名在引擎不同的地方
+不同：这里没有 Search/Plan/Reflect 循环，所以没有 `PLAN_*`/`REFLECTION_*`/`EXECUTION_*` 事件；
+`LLM_START`/`LLM_END` 对应 `LLM_RESPONDED`，`TOOL_CALLED`/`TOOL_RESULT`/`AGENT_STARTED`/
+`AGENT_COMPLETED` 两边一致，`TASK_TOKEN_SUMMARY`/`CAPABILITY_TOKEN_USAGE` 也一致。
 
 它的基类 `AbstractEventListener` 默认屏蔽 `LLM_START`/`LLM_END`——传
 `show_llm_events=True` 即可显示，再加 `show_token_usage=True` 显示 Token 数：
@@ -595,14 +650,14 @@ await agent.ainvoke("请继续把那份报告生成完。", app_id="a", user_id=
 | 编号 | 示例 | 展示内容 |
 |------|------|----------|
 | 01 | [`01_weather_example.py`](examples/01_weather_example.py) | `@plugin`、`@agent_tool`、直接工具调用、多轮会话 |
-| 02 | [`02_contract_analyzer.py`](examples/02_contract_analyzer.py) | 带私有工具的 Skill 风格子 Agent |
+| 02 | [`02_contract_analyzer.py`](examples/02_contract_analyzer.py) | 使用共享工具的代码定义 Skill |
 | 03 | [`03_travel_planner.py`](examples/03_travel_planner.py) | 完全自治的嵌套子 Agent |
 | 04 | [`04_business_trip.py`](examples/04_business_trip.py) | 工具 + Skill + 子 Agent 混合工作流 |
 | 05 | [`05_session_memory.py`](examples/05_session_memory.py) | 同会话与跨会话记忆 |
 | 06 | [`06_custom_event_listener.py`](examples/06_custom_event_listener.py) | 自定义监听器、JSON 日志、Token 聚合 |
 | 07 | [`07_streaming_api.py`](examples/07_streaming_api.py) | 基于事件回调的 SSE 风格流式输出 |
 | 08 | [`08_multi_model.py`](examples/08_multi_model.py) | 外层 Agent 与内层 Skill 使用不同模型 |
-| 09 | [`09_file_plugin_loading.py`](examples/09_file_plugin_loading.py) | 从文件加载 `SKILL.md` |
+| 09 | [`09_file_plugin_loading.py`](examples/09_file_plugin_loading.py) | 从目录加载 `SKILL.md` skill |
 | 10 | [`10_interrupt_example.py`](examples/10_interrupt_example.py) | 人工审批、中断与恢复 |
 | 11 | [`11_cancel_example.py`](examples/11_cancel_example.py) | 用户主动触发的中途取消 |
 
@@ -612,11 +667,13 @@ await agent.ainvoke("请继续把那份报告生成完。", app_id="a", user_id=
 | 02 | [`readme/02_skill_vs_subagent.py`](examples/readme/02_skill_vs_subagent.py) | 1. Skill 与 Sub-Agent |
 | 03 | [`readme/03_plugin_packaging.py`](examples/readme/03_plugin_packaging.py) | 2. 插件打包 |
 | 04 | [`readme/04_plugin_decorator.py`](examples/readme/04_plugin_decorator.py) | 3. `@plugin` 与 `@agent_tool` |
-| 05 | [`readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py) | 4. 文件系统目录加载 |
+| 05 | [`readme/05_file_directory_loading.py`](examples/readme/05_file_directory_loading.py) | 4. 磁盘上的插件与 Skill |
 | 06 | [`readme/06_marketplace.py`](examples/readme/06_marketplace.py) | 5. Marketplace |
 | 07 | [`readme/07_three_layer_memory.py`](examples/readme/07_three_layer_memory.py) | 6. 三层记忆 |
 | 08 | [`readme/08_observability.py`](examples/readme/08_observability.py) | 7. 可观测性 |
 | 09 | [`readme/09_cancel_and_resume.py`](examples/readme/09_cancel_and_resume.py) | 8. 取消与恢复 |
+| 10 | [`readme/10_plugin_lifecycle.py`](examples/readme/10_plugin_lifecycle.py) | 4. 安装插件：缓存与 `enabled.yml`（无需 LLM） |
+| 11 | [`readme/11_skill_direct_invocation.py`](examples/readme/11_skill_direct_invocation.py) | 4. 直接调用 skill |
 
 ```bash
 python examples/readme/01_multi_tool.py
@@ -633,18 +690,23 @@ python examples/readme/01_multi_tool.py
 | `with_model(BaseChatModel)` | - | 传入已构建的 LangChain ChatModel |
 | `with_model_spec(str)` | - | 解析 `vendor:model_name` 并创建模型 |
 | `with_tool(*tools)` | - | 注册一个或多个已构建的 LangChain 工具为 MCP_TOOL 能力 |
-| `with_plugin(*instances)` | - | 注册一个或多个 `@plugin` Python 对象 |
-| `with_directory(path)` | - | 扫描目录中的 `SKILL.md` 和插件描述文件 |
-| `with_skill(...)` | - | 注册由子 Agent 配置承载的 SKILL（继承父模型，共享工具） |
-| `with_skill_dir(...)` | - | 直接注册一个文件型 SKILL.md 目录 |
-| `with_subagent(...)` | - | 注册 SUB_AGENT 配置（自己的模型，私有工具） |
-| `with_marketplace(marketplace)` | `SimpleMarketplace()` | 替换默认的内存 Marketplace |
+| `with_plugin(*instances)` | - | 注册 `PluginDescriptor` 或 `@plugin`/`@agent_skill`/`@agent_subagent` 对象 |
+| `with_directory(*paths)` | - | 从每个目录的子目录加载 manifest 插件 |
+| `with_plugin_directory(*paths)` | - | 加载已解析好的插件目录（比如安装器的缓存路径） |
+| `with_skills_directory(*paths)` | - | 加载 `<path>/<name>/SKILL.md` 形式的 skill（需要磁盘 backend） |
+| `with_enabled_state(files, priority_order)` | - | 应用按作用域的 `enabled.yml`，优先级从低到高 |
+| `with_skill(name, description, instructions, ...)` | - | 注册代码定义的 skill（在主 Agent 中运行） |
+| `with_subagent(capability_id, sub_agent, ...)` | - | 注册 SUB_AGENT（独立上下文；自己的模型、私有工具） |
+| `with_marketplace(marketplace)` | `SimpleMarketplace()` | 替换默认的内存 Marketplace（请最先调用） |
+| `with_backend(backend)` | 内存型 | 文件工具和磁盘 skill 使用的 deepagents backend |
+| `with_local_workspace(root_dir, shell=True)` | - | 使用真实路径的本地磁盘 backend；`shell=True` 同时允许运行命令 |
 | `with_checkpointer(checkpointer)` | `MemorySaver` | LangGraph 同会话状态（Layer 2） |
 | `with_store(store)` | 进程内存兜底 | 跨会话任务历史使用的 LangGraph store（Layer 3） |
 | `with_event_listener(listener)` | 无 | 监听 LLM、Tool 和 Agent 生命周期事件 |
 | `with_interrupt_on(dict)` | 无 | 人工审批中断配置，按工具名索引 |
 | `with_system_prompt(str)` | 无 | 追加自定义系统提示词 |
-| `with_session_buffer_size(int)` | `10` | 预留的会话 buffer 配置 |
+| `with_project_memory(str)` | 无 | 长期项目说明，始终出现在系统提示词里 |
+| `with_max_iterations(int)` | deepagents 默认值 | 限制每次运行的模型调用次数；耗尽后以 `max_iterations` 结束 |
 
 </details>
 
@@ -659,6 +721,10 @@ python examples/readme/01_multi_tool.py
 | `resume(...)` | `aresume` 的同步封装 |
 | `acancel(app_id, user_id, session_id)` | 停止该 session 正在执行的任务；必须从一个并发的 `asyncio.Task` 中调用 |
 | `cancel(...)` | `acancel` 的同步封装 |
+| `aexecute_skill(skill, args, app_id, user_id, session_id)` | 直接运行一个 skill（`/skill名 参数`）；`skill` 是能力 id 或不重名的名字 |
+| `execute_skill(...)` | `aexecute_skill` 的同步封装 |
+| `marketplace` | Agent 的 marketplace（启用/禁用插件、查找能力） |
+| `list_capabilities(type=None)` | 已启用的能力，可按 `CapabilityType` 过滤 |
 
 </details>
 
@@ -691,6 +757,7 @@ python examples/readme/01_multi_tool.py
 | `error` | 执行异常，返回错误文本 |
 | `interrupted` | 在 `with_interrupt_on()` 设置的关口暂停；用 `aresume()` 恢复 |
 | `cancelled` | 被 `acancel()` 停止；用普通的 `ainvoke()` 恢复 |
+| `max_iterations` | `with_max_iterations()` 的预算用完；普通的 `ainvoke()` 会从检查点继续 |
 
 </details>
 

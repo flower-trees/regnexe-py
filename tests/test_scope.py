@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from regnexe import RegnexeAgentBuilder, Scope, agent_skill
-from regnexe.marketplace.scope import EnabledStateLoader, EnabledStateWriter, ScopedEnabledState, ScopeResolver
+from regnexe.marketplace.scope import (
+    EnabledStateLoader,
+    EnabledStateWriter,
+    ScopedEnabledState,
+    ScopeResolver,
+)
 from tests.conftest import ScriptedChatModel
 
 
@@ -17,10 +22,14 @@ def test_missing_or_empty_file_loads_as_empty(tmp_path):
 
 def test_loader_parses_global_id_booleans(tmp_path):
     path = tmp_path / "enabled.yml"
-    path.write_text("weather-tools@personal: false\nsecurity-review@default: true\nquoted@m: 'true'\n")
+    path.write_text(
+        "weather-tools@personal: false\nsecurity-review@default: true\nquoted@m: 'true'\n"
+    )
 
     assert EnabledStateLoader().load(path) == {
-        "weather-tools@personal": False, "security-review@default": True, "quoted@m": True,
+        "weather-tools@personal": False,
+        "security-review@default": True,
+        "quoted@m": True,
     }
 
 
@@ -96,7 +105,7 @@ def test_resolver_empty_and_none_layers():
     resolver = ScopeResolver()
 
     assert resolver.resolve([]) == {}
-    assert resolver.resolve([ScopedEnabledState(Scope.USER, None)]) == {}     # type: ignore[arg-type]
+    assert resolver.resolve([ScopedEnabledState(Scope.USER, None)]) == {}  # type: ignore[arg-type]
 
 
 def test_undeclared_plugins_default_to_enabled():
@@ -117,7 +126,7 @@ def test_builder_applies_scoped_enabled_state_with_the_marketplace_suffix_stripp
 
     user, project = tmp_path / "user.yml", tmp_path / "project.yml"
     user.write_text("alpha@market: false\nbeta@market: false\n")
-    project.write_text("beta@market: true\n")           # project overrides user
+    project.write_text("beta@market: true\n")  # project overrides user
 
     agent = (
         RegnexeAgentBuilder()
