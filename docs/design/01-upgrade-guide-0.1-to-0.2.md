@@ -167,3 +167,183 @@ call: LangGraph checkpoints every step, so `ainvoke()` on the same `session_id` 
 - **未移植**：Java 的 Search→Plan→Execute→Reflect 循环在这里由 deepagents 承担，所以 planner/reflector 分角色模型、
   `iterationsHint`、轮次交接、`maxRounds`、`ResultComposer`、`TaskStore` 都没有对应物；上下文压缩和超大工具结果
   交给 deepagents 自带的中间件；恢复未完成的任务不需要特殊调用——在同一个 `session_id` 上再次 `ainvoke()` 即可。
+
+---
+
+# Full change list: v0.1.2 → 0.2.0 / 全部改动清单
+
+Branch `dev-0.2.0`, 7 commits, 64 files, +5667 / −1068 (relative to tag `v0.1.2`). Aligned with
+regnexe-agent `dev-0.1.3` @ `5b280c4`.
+
+## Commits
+
+| Commit | Summary |
+|---|---|
+| `031d3da` | Baseline characterization suite on deepagents 0.6.8 (scripted model, no API key) with two golden event traces |
+| `ae1a29a` | deepagents → 0.7.18; `invoke()/resume()/cancel()` no longer use the deprecated event-loop API |
+| `49fa52c` | **Breaking**: marketplace/plugin/skill model synced with regnexe-agent; skills run in the main agent |
+| `348bae8` | Examples moved to the new skill and marketplace API |
+| `282e816` | Token events, iteration budget, project memory, capability listing |
+| `41fd32a` | README (EN/ZH), examples, `~` expansion, formatting |
+| `b54cd28` | This guide moved to `docs/design/` |
+
+## 1. Dependencies and runtime
+
+- deepagents `>=0.7.18,<0.8`, langchain-core `>=1.6.4`, langgraph `>=1.2`, Python 3.13 classifier.
+- The 0.6.8 → 0.7.18 upgrade was verified by running the same scripted-model suite and comparing the
+  golden event traces before and after (identical), on Python 3.11 and 3.13.
+- `invoke()/resume()/cancel()` run on a fresh loop (`asyncio.run`) and raise `RuntimeError` inside a running loop.
+
+## 2. Marketplace, aligned with regnexe-agent
+
+- `regnexe/market/` removed; new `regnexe/marketplace/` with `capability`, `plugin`, `loader/`, `scope/`.
+- Loaders, as in Java: `ManifestPluginLoader` (`plugin.yaml` or `.claude-plugin/plugin.json`, plus `tools/`
+  script tools, `skills/`, `subagents/<name>/AGENT.md`), `FlatSkillLoader` (`skills/<name>/SKILL.md`, capability
+  id = directory name), `AnnotationPluginLoader` (decorators; `@plugin` gains `version` and `tags`), all behind
+  `DefaultPluginManager`.
+- Naming and conflicts: capability id `<plugin_id>.<name>`; `install()` rejects duplicate ids across plugins and
+  inside one plugin (`PluginConflictError`); directory/decorator loading skips a clashing plugin with a logged
+  warning (first registration wins); code-defined registration raises.
+- `Scope`, `enabled.yml` loader/writer (atomic replace), `ScopeResolver` (later layer overrides earlier).
+- `PluginCacheInstaller`: content-hash cache, `CURRENT` pointer, uninstall removes everything. Carries the two
+  Java fixes (symlinked source resolved first; cache-directory id falls back to the parent directory name) and
+  copies to a staging directory before renaming, so an interrupted install never looks complete.
+- `Marketplace` protocol gains `uninstall/enable/disable/find/list_enabled/load` and a `version` that changes on
+  every mutation; the agent rebuilds its graph when it changes.
+
+## 3. Skills on deepagents' native mechanism
+
+- Skills run in the main agent's context with all of its tools. Sub-agents remain the isolation boundary.
+- **Disk skills** are passed to deepagents as real absolute paths and need a disk-capable backend
+  (`with_backend`, or `with_local_workspace(root, shell=True/False)`). `build()` raises `BackendConfigError`
+  otherwise — 0.1.x silently listed nothing. A directory holding a disabled skill is staged as a directory of
+  symlinks so only enabled skills are exposed.
+- **Code-defined skills** (`with_skill`, `@agent_skill`) become virtual `SKILL.md` files routed to the in-memory
+  backend; no disk access. Names are slugified (`travel_advisor` → `travel-advisor`); a slug clash raises.
+- `aexecute_skill` / `execute_skill` expand a skill into the current turn (same session, same tools) and
+  re-read `SKILL.md` each time so live edits apply.
+- Security: a disk backend lets the model read and write local files, and the shell variant runs arbitrary
+  commands. It is never implicit; pair it with `with_interrupt_on(...)`.
+- Sub-agent `tools` may name marketplace tools as strings; `model` strings resolve when the agent is built.
+
+## 4. Agent and builder additions
+
+- Events `TASK_TOKEN_SUMMARY` (once per run, only when the model reports usage) and `CAPABILITY_TOKEN_USAGE`
+  (per LLM call inside a sub-agent); also `result.metadata["usage"]`.
+- `with_max_iterations(n)` → `recursion_limit = 2n + 1` (measured on deepagents 0.7.x); exhausting it ends the
+  run as the new status `max_iterations` and the work stays checkpointed.
+- `with_project_memory(text)`, `agent.list_capabilities(type=None)`, `agent.marketplace`.
+- New builder methods: `with_backend`, `with_local_workspace`, `with_skills_directory`, `with_plugin_directory`,
+  `with_enabled_state`, `with_skill` (new signature).
+- Directory arguments expand `~`; a missing skills directory logs a warning instead of loading nothing silently.
+- The graph is compiled at `build()`, so configuration errors surface early.
+
+## 5. Examples, docs, tests
+
+- Examples 02/04/08/09 and readme/02/03/05/06 moved to the new API; new `readme/10_plugin_lifecycle.py`
+  (no LLM needed) and `readme/11_skill_direct_invocation.py`.
+- README and README_zh rewritten for skills, plugins on disk, backends and security, the install cache,
+  direct invocation, events and the reference tables.
+- Tests: none → 129 (skills/backend 21, loaders 27, marketplace 25, cache installer 12, scope 12, agent options 12,
+  agent behavior 9, interrupt/cancel 4, misc 7), passing on Python 3.11 and 3.13.
+
+## 6. Deliberately not done
+
+- The Java Search/Plan/Execute/Reflect machinery (planner/reflector models, `iterationsHint`, round hand-off,
+  `maxRounds`, `ResultComposer`, `TaskStore`), `claudeCompatWorkspace`, and Java's classpath scanning.
+- Event labeling for skill activation (a skill shows up as ordinary `read_file` calls on its `SKILL.md`).
+- The published platform articles under `docs/readme/` still describe the old skill API.
+
+## Incompatible changes at a glance
+
+1. `regnexe.market` → `regnexe.marketplace` (no shim).
+2. `with_skill` has a new signature and skills are no longer sub-agents; `with_skill_dir` is removed.
+3. Disk skills require an explicit disk-capable backend.
+4. `with_directory` scans only manifest plugins; the old `plugin.yaml` capability-list format is no longer read.
+5. Skill capability id `{plugin_id}.skill` → `{plugin_id}.{name}`.
+6. Duplicate ids are rejected instead of overwritten.
+
+---
+
+# 全部改动清单（中文）
+
+分支 `dev-0.2.0`，7 个提交，64 个文件，+5667 / −1068（相对 tag `v0.1.2`）。与 regnexe-agent `dev-0.1.3` @ `5b280c4` 对齐。
+
+## 提交
+
+| 提交 | 内容 |
+|---|---|
+| `031d3da` | 在 deepagents 0.6.8 上建立基线测试（脚本化模型，无需 API key），录制两份事件序列对照文件 |
+| `ae1a29a` | deepagents 升到 0.7.18；同步方法不再使用已弃用的事件循环接口 |
+| `49fa52c` | **不兼容**：marketplace / plugin / skill 模型与 regnexe-agent 同步，技能在主 Agent 内运行 |
+| `348bae8` | 示例迁到新的技能与 marketplace API |
+| `282e816` | token 事件、迭代预算、项目记忆、能力列表 |
+| `41fd32a` | README（中英）、示例、`~` 展开、格式化 |
+| `b54cd28` | 本指南移到 `docs/design/` |
+
+## 1. 依赖与运行环境
+
+- deepagents `>=0.7.18,<0.8`，langchain-core `>=1.6.4`，langgraph `>=1.2`，新增 Python 3.13。
+- 升级 deepagents 时用同一套脚本化模型测试，对比升级前后的事件序列（完全一致），并在 Python 3.11 / 3.13 上验证。
+- `invoke()/resume()/cancel()` 每次用新的事件循环（`asyncio.run`），在运行中的事件循环里调用会抛 `RuntimeError`。
+
+## 2. Marketplace，与 regnexe-agent 对齐
+
+- 删除 `regnexe/market/`，新增 `regnexe/marketplace/`（`capability`、`plugin`、`loader/`、`scope/`）。
+- 与 Java 一致的三个 loader：`ManifestPluginLoader`（`plugin.yaml` 或 `.claude-plugin/plugin.json`，加 `tools/` 脚本工具、
+  `skills/`、`subagents/<name>/AGENT.md`）、`FlatSkillLoader`（`skills/<name>/SKILL.md`，能力 id 就是目录名）、
+  `AnnotationPluginLoader`（装饰器；`@plugin` 新增 `version`、`tags`），统一入口 `DefaultPluginManager`。
+- 命名与冲突：能力 id 为 `<plugin_id>.<name>`；`install()` 拒绝跨插件和插件内部的重复 id（`PluginConflictError`）；
+  目录/装饰器加载遇到冲突时跳过并记警告（先注册的生效）；代码直注册则直接抛出。
+- `Scope`、`enabled.yml` 读写（原子替换）、`ScopeResolver`（后一层覆盖前一层）。
+- `PluginCacheInstaller`：按内容哈希的缓存、`CURRENT` 指针、卸载即全部删除。带上 Java 的两个修复（软链接源目录先解析真实路径；
+  缓存目录加载时用父目录名作 id），并先复制到临时目录再改名，中断的安装不会被误认为完整。
+- `Marketplace` 协议新增 `uninstall/enable/disable/find/list_enabled/load` 和每次变更都会变化的 `version`，Agent 据此重建图。
+
+## 3. 基于 deepagents 原生机制的技能
+
+- 技能在主 Agent 的上下文里运行，共享它的全部工具；子 Agent 仍然是隔离边界。
+- **磁盘技能**以真实绝对路径交给 deepagents，必须有磁盘型 backend（`with_backend`，或
+  `with_local_workspace(root, shell=True/False)`），否则 `build()` 抛 `BackendConfigError`——0.1.x 是静默地什么都没列出来。
+  含有被禁用技能的目录会用软链接目录临时中转，只暴露已启用的技能。
+- **代码定义的技能**（`with_skill`、`@agent_skill`）变成虚拟 `SKILL.md`，路由到内存 backend，不需要磁盘访问。
+  名字会转成小写连字符（`travel_advisor` → `travel-advisor`），转换后重名会报错。
+- `aexecute_skill` / `execute_skill` 把技能说明展开进当前这一轮（同一会话、同样的工具），每次重新读取 `SKILL.md`，改动立即生效。
+- 安全：磁盘 backend 允许模型读写本地文件，shell 版本还能执行任意命令。它从不隐式开启，请搭配 `with_interrupt_on(...)`。
+- 子 Agent 的 `tools` 可以用字符串写 marketplace 中工具的名字；`model` 字符串在构建 Agent 时才解析。
+
+## 4. Agent 与 builder 的新增
+
+- 事件 `TASK_TOKEN_SUMMARY`（每次运行一次，仅当模型返回了用量）和 `CAPABILITY_TOKEN_USAGE`（子 Agent 内每次 LLM 调用）；
+  同时提供 `result.metadata["usage"]`。
+- `with_max_iterations(n)` → `recursion_limit = 2n + 1`（在 deepagents 0.7.x 上实测）；用完后以新状态 `max_iterations`
+  结束，进度保留在检查点。
+- `with_project_memory(text)`、`agent.list_capabilities(type=None)`、`agent.marketplace`。
+- 新增 builder 方法：`with_backend`、`with_local_workspace`、`with_skills_directory`、`with_plugin_directory`、
+  `with_enabled_state`，以及新签名的 `with_skill`。
+- 目录参数会展开 `~`；技能目录不存在时给出警告，而不是静默什么都不加载。
+- 图在 `build()` 时编译，配置错误尽早暴露。
+
+## 5. 示例、文档、测试
+
+- 示例 02/04/08/09 和 readme/02/03/05/06 迁到新 API；新增 `readme/10_plugin_lifecycle.py`（无需 LLM）和
+  `readme/11_skill_direct_invocation.py`。
+- README 与 README_zh 重写了技能、磁盘插件、backend 与安全、安装缓存、直接调用、事件和参考表。
+- 测试：从无到 129 个（技能/backend 21、loader 27、marketplace 25、缓存安装 12、scope 12、agent 选项 12、
+  agent 行为 9、中断/取消 4、其他 7），在 Python 3.11 和 3.13 上通过。
+
+## 6. 刻意没做的
+
+- Java 的 Search/Plan/Execute/Reflect 相关机制（planner/reflector 模型、`iterationsHint`、轮次交接、`maxRounds`、
+  `ResultComposer`、`TaskStore`）、`claudeCompatWorkspace`，以及 Java 的类路径扫描。
+- 技能激活的事件标注（技能表现为对其 `SKILL.md` 的普通 `read_file` 调用）。
+- `docs/readme/` 下已发布的平台文章仍是旧的技能写法。
+
+## 不兼容改动一览
+
+1. `regnexe.market` → `regnexe.marketplace`（无兼容层）。
+2. `with_skill` 新签名，技能不再是子 Agent；`with_skill_dir` 删除。
+3. 磁盘技能必须显式配置磁盘型 backend。
+4. `with_directory` 只扫描带 manifest 的目录；旧的 `plugin.yaml` 能力列表格式不再读取。
+5. 技能能力 id 由 `{plugin_id}.skill` 改为 `{plugin_id}.{name}`。
+6. 重复 id 被拒绝，不再覆盖。
