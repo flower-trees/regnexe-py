@@ -1,20 +1,20 @@
-"""Example 02 — SKILL capability: with_skill (shared tool, str reference)
+"""Example 02 — SKILL capability: with_skill (instructions in the main agent's context)
 
 Scenario: legal risk analysis of contract clauses.
-Capability type: SKILL — a sub-agent whose system_prompt focuses it on legal analysis,
-and whose tools are shared from the parent marketplace (referenced by str capability ID).
+Capability type: SKILL — instructions the main agent reads on demand (progressive
+disclosure, like a SKILL.md file) and then follows itself, with every tool it already has.
 
 Key distinction:
-  with_skill         tools must be str capability IDs already in the parent marketplace.
-                     The framework resolves them to BaseTool objects at build time.
-                     The skill inherits the parent model.
-  with_subagent      tools are private @tool objects; the parent agent cannot see them.
-                     Can optionally set its own model.
+  with_skill         a code-defined skill: `instructions` are exposed to the model as a
+                     virtual SKILL.md. It runs in the main agent's own context and shares all
+                     of its tools -- `allowed_tools` is informational only. No isolation.
+  with_subagent      an isolation boundary: its own context, private @tool objects the parent
+                     cannot see, and optionally its own model.
 
 Flow:
-  outer agent  ──delegates──►  contract_analyzer (SKILL)
-                                    ├─ calls analyze_clause (shared, resolved from marketplace)
-                                    └─ returns risk report
+  the agent sees "contract_analyzer" in its skill list, reads its instructions, and follows them:
+      ├─ calls analyze_clause (an ordinary marketplace tool)
+      └─ returns the risk report
 """
 
 import asyncio
@@ -42,38 +42,32 @@ def analyze_clause(clause: str) -> str:
     return "Risk level: LOW\nIssue: No obvious legal risk detected.\nSuggestion: Keep current wording."
 
 
-# tools is a list of str capability IDs — resolved from the parent marketplace at build time.
-# "analyze_clause" matches the tool.name registered via with_tool(analyze_clause).
-CONTRACT_SKILL = {
-    "name": "contract_analyzer",
-    "description": (
-        "Professional legal risk analysis for contract clauses. "
-        "Input clause text, output risk level and improvement suggestions. "
-        "TRIGGER: Use when the user needs to analyse contracts, agreements, or clause risks."
-    ),
-    "system_prompt": (
-        "You are a professional legal contract risk analyst.\n"
-        "When given contract clauses:\n"
-        "1. Call analyze_clause for each key clause\n"
-        "2. Summarise risk levels (HIGH / MEDIUM / LOW) for all clauses\n"
-        "3. Provide an overall risk assessment and revision recommendations\n"
-        "Respond clearly and concisely."
-    ),
-    "tools": ["analyze_clause"],   # str reference — must be registered in parent marketplace
-}
+CONTRACT_SKILL_DESCRIPTION = (
+    "Professional legal risk analysis for contract clauses. "
+    "Input clause text, output risk level and improvement suggestions. "
+    "TRIGGER: Use when the user needs to analyse contracts, agreements, or clause risks."
+)
+CONTRACT_SKILL_INSTRUCTIONS = (
+    "You are a professional legal contract risk analyst.\n"
+    "When given contract clauses:\n"
+    "1. Call analyze_clause for each key clause\n"
+    "2. Summarise risk levels (HIGH / MEDIUM / LOW) for all clauses\n"
+    "3. Provide an overall risk assessment and revision recommendations\n"
+    "Respond clearly and concisely."
+)
 
 
 async def main() -> None:
     agent = (
         RegnexeAgentBuilder()
         .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-        # Register analyze_clause in the parent marketplace first
+        # analyze_clause is an ordinary tool; the skill's instructions tell the agent to use it
         .with_tool(analyze_clause)
-        # Skill agent references it by str ID; framework resolves at build time.
-        # name/description come from CONTRACT_SKILL dict automatically.
         .with_skill(
-            capability_id="legal.contract_analyzer",
-            sub_agent=CONTRACT_SKILL,
+            "contract_analyzer",
+            CONTRACT_SKILL_DESCRIPTION,
+            CONTRACT_SKILL_INSTRUCTIONS,
+            allowed_tools=["analyze_clause"],
             tags=["legal", "contract", "risk"],
         )
         .with_event_listener(ConsoleEventListener(show_system_prompt=True))

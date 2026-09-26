@@ -4,7 +4,7 @@ Scenario: a business trip assistant where each capability uses the best model fo
   Outer orchestrator : DeepSeek (fast, cost-effective, strong at tool routing)
   Contract analysis  : Aliyun Qwen-Max (strong at Chinese legal text comprehension)
 
-Pattern: wrap the inner skill agent as a regular MCP_TOOL using @agent_tool,
+Pattern: wrap the inner agent as a regular MCP_TOOL using @agent_tool,
 so the outer agent calls it like any other tool. The inner agent is built with
 its own model via .with_model(inner_model).
 """
@@ -41,24 +41,21 @@ def analyze_clause(clause: str) -> str:
 
 # ── Inner contract-analysis agent (uses Qwen-Max) ─────────────────────────────
 
-_CONTRACT_SKILL = {
-    "name": "contract_analyzer",
-    "description": "Legal risk analysis for contract clauses.",
-    "system_prompt": (
-        "You are a legal contract risk analyst.\n"
-        "For each clause call analyze_clause, then summarise all risks and give recommendations."
-    ),
-    "tools": [analyze_clause],
-}
+_CONTRACT_SKILL_INSTRUCTIONS = (
+    "You are a legal contract risk analyst.\n"
+    "For each clause call analyze_clause, then summarise all risks and give recommendations."
+)
 
 
 async def _run_contract_analysis(clauses: str) -> str:
     inner_agent = (
         RegnexeAgentBuilder()
         .with_model(inner_model)
+        .with_tool(analyze_clause)
         .with_skill(
-            capability_id="legal.contract_analyzer",
-            sub_agent=_CONTRACT_SKILL,
+            "contract_analyzer",
+            "Legal risk analysis for contract clauses.",
+            _CONTRACT_SKILL_INSTRUCTIONS,
         )
         .build()
     )

@@ -10,9 +10,9 @@ can register that descriptor directly, so one call bundles a whole mixed-type pl
 instead of hand-building each CapabilityDescriptor separately (mirrors regnexe-agent's
 PluginDescriptor.builder().tool().skillConfig().subAgentConfig()).
 
-A Skill's "tools" list must reference the *fully-qualified* capability id. Since the
-tool and the skill share the plugin_id "trip-plugin" here, that id is
-"trip-plugin.get_weather", not bare "get_weather".
+A skill is a SkillSpec (name, description, instructions): the main agent reads it on
+demand and follows it in its own context, with every tool the agent has -- so, unlike a
+sub-agent, it needs no tool wiring at all.
 
 model in sub_agent_config() accepts a plain "vendor:model_name" string (regnexe's own
 Vendor namespace, resolved the same way with_default_model() is) -- no need to
@@ -24,7 +24,7 @@ import asyncio
 from langchain_core.tools import tool
 
 from regnexe import ConsoleEventListener, RegnexeAgentBuilder, Vendor
-from regnexe.plugin.descriptor import PluginDescriptor
+from regnexe.marketplace import PluginDescriptor, SkillSpec
 
 
 @tool
@@ -39,15 +39,14 @@ def estimate_trip_cost(days: int, city: str) -> str:
     return f"{days}-day {city} trip estimate: 3600 CNY total."
 
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": (
+travel_advisor = SkillSpec(
+    name="travel_advisor",
+    description=(
         "Calls get_weather for the city, then gives outdoor-activity advice. "
         "TRIGGER: Use when the user asks whether the weather suits an outdoor activity."
     ),
-    "system_prompt": "Call get_weather for the city, then give a short go/no-go running recommendation.",
-    "tools": ["trip-plugin.get_weather"],   # fully-qualified capability id, not owned
-}
+    instructions="Call get_weather for the city, then give a short go/no-go running recommendation.",
+)
 
 expense_estimator = {
     "name": "expense_estimator",

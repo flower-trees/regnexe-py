@@ -2,15 +2,14 @@
 
 Two richer capability types compose multi-step behavior, with opposite tradeoffs:
 
-  Skill (with_skill)       -- always inherits the parent's model; tools are borrowed
-                               by capability id from the marketplace (must already be
-                               registered via with_tool()), never owned.
-  Sub-Agent (with_subagent) -- can own a different model from the parent, and its
-                               tools are private: built directly, never registered in
+  Skill (with_skill)       -- instructions the main agent reads on demand and follows
+                               itself: same context, same model, every tool it already has
+                               (allowed_tools is informational only). No isolation.
+  Sub-Agent (with_subagent) -- an isolation boundary: its own context, optionally its own
+                               model, and private tools built directly, never registered in
                                the marketplace, so the outer agent can never call them.
 
-install_skill_agent() (used by with_skill) raises if you try to pass a "model" key --
-a Skill has no model field at all, by design.
+A Skill has no model field at all, by design: it runs in the main agent.
 """
 
 import asyncio
@@ -21,7 +20,7 @@ from regnexe import ConsoleEventListener, RegnexeAgentBuilder, Vendor
 from regnexe.llm.model_provider import ModelProvider
 
 
-# ── Skill: shares the parent's model and a borrowed, already-registered tool ───────
+# ── Skill: instructions the parent follows itself, using an ordinary registered tool ──
 
 @tool
 def get_weather(city: str) -> str:
@@ -29,20 +28,16 @@ def get_weather(city: str) -> str:
     return "Beijing: sunny, 22 C, excellent air quality."
 
 
-travel_advisor = {
-    "name": "travel_advisor",
-    "description": (
-        "Calls get_weather for the city the user mentions and gives outdoor-activity "
-        "advice based on the current weather. TRIGGER: Use when the user asks whether "
-        "the weather is suitable for an outdoor activity."
-    ),
-    "system_prompt": (
-        "You are an outdoor-activity advisor.\n"
-        "1. Call get_weather for the city the user mentions.\n"
-        "2. Based on the result, give a short, direct go/no-go recommendation."
-    ),
-    "tools": ["get_weather"],   # borrowed by capability id, not owned
-}
+TRAVEL_ADVISOR_DESCRIPTION = (
+    "Calls get_weather for the city the user mentions and gives outdoor-activity "
+    "advice based on the current weather. TRIGGER: Use when the user asks whether "
+    "the weather is suitable for an outdoor activity."
+)
+TRAVEL_ADVISOR_INSTRUCTIONS = (
+    "You are an outdoor-activity advisor.\n"
+    "1. Call get_weather for the city the user mentions.\n"
+    "2. Based on the result, give a short, direct go/no-go recommendation."
+)
 
 
 # ── Sub-Agent: owns a different model and a private tool ───────────────────────────
@@ -73,15 +68,16 @@ async def main() -> None:
     agent = (
         RegnexeAgentBuilder()
         .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")   # outer model: DeepSeek
-        .with_tool(get_weather)                                     # the Skill borrows this
-        .with_skill("travel.travel_advisor", travel_advisor)
+        .with_tool(get_weather)                                     # an ordinary tool
+        .with_skill("travel_advisor", TRAVEL_ADVISOR_DESCRIPTION, TRAVEL_ADVISOR_INSTRUCTIONS,
+                    allowed_tools=["get_weather"])
         .with_subagent("travel.expense_estimator", expense_estimator)
         .with_event_listener(ConsoleEventListener())
         .build()
     )
 
     print("=" * 60)
-    print("Skill: inherits the parent's DeepSeek model, shares get_weather")
+    print("Skill: the main agent (DeepSeek) reads the instructions and follows them itself")
     print("=" * 60)
     result1 = await agent.ainvoke(
         "Use your travel advisor skill to tell me if it's a good day for an outdoor run in Beijing.",

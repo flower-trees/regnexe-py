@@ -1,12 +1,9 @@
 ---
-capability_id: translation.translate_text
-plugin_id: translation
-name: Text Translation Skill
+name: translation
 description: >
   Translates text between languages with context-aware accuracy.
   Supports formal/informal register, technical terminology, and idiomatic expressions.
   TRIGGER: Use when the user asks to translate text into another language.
-tags: [translation, language, nlp]
 ---
 
 # Text Translation Skill

@@ -2,14 +2,14 @@
 
 Scenario: 3-day Chengdu business trip assistant using all three capability types.
   get_weather       MCP_TOOL  -- direct tool call via @plugin / @agent_tool
-  contract_analyzer SKILL     -- skill agent sharing analyze_clause from parent marketplace
+  contract_analyzer SKILL     -- instructions the main agent follows, using analyze_clause
   travel_planner    SUB_AGENT -- fully autonomous nested agent with private tools
 
 with_skill vs with_subagent:
-  contract_analyzer uses with_skill: analyze_clause is registered in the parent
-    marketplace and referenced by str ID "analyze_clause" in the skill's tools list.
-  travel_planner uses with_subagent: get_attractions / get_restaurants are private
-    @tool objects invisible to the outer agent.
+  contract_analyzer uses with_skill: its instructions are read on demand and followed by the
+    main agent itself, in the same context, with all of its tools (analyze_clause included).
+  travel_planner uses with_subagent: an isolated context whose get_attractions /
+    get_restaurants are private @tool objects invisible to the outer agent.
 
 Mirrors: BusinessTripAssistantTest in regnexe-agent (Java)
 """
@@ -58,23 +58,19 @@ def analyze_clause(clause: str) -> str:
     return "Risk level: LOW\nIssue: Clause is clear, no obvious legal risk.\nSuggestion: Keep as-is."
 
 
-CONTRACT_SKILL = {
-    "name": "contract_analyzer",
-    "description": (
-        "Legal risk analysis for business-trip reimbursement clauses. "
-        "Identifies unfair conditions and loopholes in expense policies. "
-        "TRIGGER: Use when analysing contracts, agreements, or reimbursement policies."
-    ),
-    "system_prompt": (
-        "You are a professional business-trip contract risk analyst.\n"
-        "When given contract clauses:\n"
-        "1. Identify key clauses (reimbursable scope, caps, exclusions)\n"
-        "2. Call analyze_clause for each key clause\n"
-        "3. Summarise all clause risks and provide overall recommendations\n"
-        "Format: clause -> risk -> suggestion."
-    ),
-    "tools": ["analyze_clause"],   # str reference — resolved from parent marketplace at build time
-}
+CONTRACT_SKILL_DESCRIPTION = (
+    "Legal risk analysis for business-trip reimbursement clauses. "
+    "Identifies unfair conditions and loopholes in expense policies. "
+    "TRIGGER: Use when analysing contracts, agreements, or reimbursement policies."
+)
+CONTRACT_SKILL_INSTRUCTIONS = (
+    "You are a professional business-trip contract risk analyst.\n"
+    "When given contract clauses:\n"
+    "1. Identify key clauses (reimbursable scope, caps, exclusions)\n"
+    "2. Call analyze_clause for each key clause\n"
+    "3. Summarise all clause risks and provide overall recommendations\n"
+    "Format: clause -> risk -> suggestion."
+)
 
 
 # ── 3. SUB_AGENT: travel_planner (private tools, invisible to outer agent) ────
@@ -138,13 +134,14 @@ async def main() -> None:
         .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
         # MCP_TOOL: direct tool from @plugin
         .with_plugin(WeatherPlugin())
-        # Register analyze_clause in parent marketplace so skill agent can reference it by ID
+        # analyze_clause is an ordinary tool the skill's instructions refer to
         .with_tool(analyze_clause)
-        # SKILL: sub-agent with focused system_prompt, shares analyze_clause via str ID.
-        # name/description come from CONTRACT_SKILL dict automatically.
+        # SKILL: instructions the main agent reads on demand and follows in its own context.
         .with_skill(
-            capability_id="legal.contract_analyzer",
-            sub_agent=CONTRACT_SKILL,
+            "contract_analyzer",
+            CONTRACT_SKILL_DESCRIPTION,
+            CONTRACT_SKILL_INSTRUCTIONS,
+            allowed_tools=["analyze_clause"],
             tags=["legal", "contract"],
         )
         # SUB_AGENT: fully autonomous nested agent with private tools.

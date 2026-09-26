@@ -1,19 +1,20 @@
-"""Example 09 — File-based capability loading: SKILL.md + plugin.yaml
+"""Example 09 — File-based skills: with_skills_directory()
 
-Demonstrates how to load capabilities from a directory using with_directory().
-The loader scans for:
-  SKILL.md files   -> registered as SKILL knowledge capabilities (passed to deepagents as skill_paths)
-  plugin.yaml files -> registered as MCP_TOOL descriptors (metadata catalogue)
+Loads skills straight from a directory, no Python code needed for the skill itself:
 
-Directory layout used here:
   examples/skills/
     translation/
-      SKILL.md          <- translation skill with YAML frontmatter
+      SKILL.md          <- YAML frontmatter (name, description) + markdown instructions
 
-How SKILL.md files work:
-  deepagents reads the SKILL.md at runtime and injects its content as knowledge
-  context into the agent's system prompt, so no Python code is needed for the
-  skill itself -- domain experts can author it as plain Markdown.
+How it works: deepagents lists each skill's name and description in the system prompt and the
+model reads SKILL.md (and any bundled references/ or scripts/) on demand. Because those are
+real files on disk, the agent needs a disk-capable backend -- with_local_workspace(). This
+skill has no scripts, so shell=False (read/write files, run nothing) is enough; a skill that
+bundles scripts needs shell=True, which lets the model run commands -- combine it with
+with_interrupt_on(...) for approval gates.
+
+build() raises BackendConfigError if disk skills are registered without a backend, instead
+of silently listing nothing.
 
 Run this example from the repo root or any directory; the skills path is
 resolved relative to this file's location.
@@ -32,7 +33,8 @@ async def main() -> None:
     agent = (
         RegnexeAgentBuilder()
         .with_default_model(Vendor.DEEPSEEK, "deepseek-v4-flash")
-        .with_directory(SKILLS_DIR)   # scan all SKILL.md and plugin.yaml under this dir
+        .with_skills_directory(SKILLS_DIR)            # every <dir>/SKILL.md becomes a skill
+        .with_local_workspace(SKILLS_DIR, shell=False)  # lets the agent read the skill files
         .with_event_listener(ConsoleEventListener(show_system_prompt=True))
         .build()
     )

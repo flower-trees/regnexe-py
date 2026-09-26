@@ -3,20 +3,19 @@
 Part 1 (no LLM): the default SimpleMarketplace -- install + search + resolve.
 
 Part 2 (LLM): a custom marketplace standing in for a DB-backed store (a real one would
-back `table` with an ORM/SQL query instead of a dict). Subclassing SimpleMarketplace
-keeps split_by_type() (used internally by RegnexeAgent's graph construction, and not
-part of the Marketplace protocol) for free -- only install()/search()/resolve() need
-overriding. with_marketplace(...) plugs it into the agent with no other code changes.
+back `table` with an ORM/SQL query instead of a dict). Any object implementing the
+Marketplace protocol works; subclassing SimpleMarketplace and overriding just the methods
+you care about (here install()) is the shortest route. with_marketplace(...) plugs it into
+the agent with no other code changes -- call it before the with_plugin()/with_tool() calls,
+since capabilities registered earlier stay in the previous marketplace.
 """
 
 import asyncio
 
 from langchain_core.tools import tool
 
-from regnexe import ConsoleEventListener, RegnexeAgentBuilder, Vendor
-from regnexe.market.simple_marketplace import SimpleMarketplace
-from regnexe.plugin.descriptor import CapabilityDescriptor, PluginDescriptor
-from regnexe.plugin.enums import CapabilityType
+from regnexe import ConsoleEventListener, RegnexeAgentBuilder, SimpleMarketplace, Vendor
+from regnexe.marketplace import CapabilityDescriptor, CapabilityType, PluginDescriptor
 
 
 @tool
@@ -56,8 +55,8 @@ def default_marketplace_demo() -> None:
 class InMemoryDbMarketplace(SimpleMarketplace):
     """Minimal custom marketplace, e.g. backed by a database table in a real deployment.
 
-    `table` here is an in-memory stand-in for that table; everything else (resolve(),
-    split_by_type()) is inherited from SimpleMarketplace unchanged.
+    `table` here is an in-memory stand-in for that table; everything else (search(), find(),
+    enable(), disable() ...) is inherited from SimpleMarketplace unchanged.
     """
 
     def __init__(self) -> None:
