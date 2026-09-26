@@ -45,6 +45,8 @@ class RegnexeAgentBuilder:
         self._listener: AgentEventListener | None = None
         self._interrupt_on: dict[str, Any] | None = None
         self._system_prompt: str | None = None
+        self._project_memory: str | None = None
+        self._max_iterations: int | None = None
         self._middleware: list[Any] = []
         self._model_provider = ModelProvider()
 
@@ -292,6 +294,30 @@ class RegnexeAgentBuilder:
         self._system_prompt = prompt
         return self
 
+    def with_project_memory(self, content: str) -> Self:
+        """Long-term project memory (``REX.md`` / ``AGENTS.md``-style text), always present.
+
+        Appended to the system prompt on every run, whatever the session. It is independent
+        of per-session history (the checkpointer). Typically the caller concatenates a
+        user-level and a project-level file; the builder reads no files itself.
+        """
+        self._project_memory = content
+        return self
+
+    def with_max_iterations(self, max_iterations: int) -> Self:
+        """Cap the number of model calls in one run (a ReAct-style iteration budget).
+
+        One iteration is a model call plus the tool calls it requests, so a run that answers
+        directly needs 1, and one tool round followed by the answer needs 2. When the budget
+        runs out the run ends with ``AgentResult.status == "max_iterations"`` (the last
+        iteration's tool calls still ran). The work so far is checkpointed, so calling again
+        on the same session continues from there.
+        """
+        if max_iterations < 1:
+            raise ValueError("max_iterations must be >= 1")
+        self._max_iterations = max_iterations
+        return self
+
     # ------------------------------------------------------------------ build
 
     def build(self) -> RegnexeAgent:
@@ -319,4 +345,6 @@ class RegnexeAgentBuilder:
             interrupt_on=self._interrupt_on,
             system_prompt=self._system_prompt,
             middleware=self._middleware,
+            project_memory=self._project_memory,
+            max_iterations=self._max_iterations,
         )

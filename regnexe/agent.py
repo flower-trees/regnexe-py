@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphRecursionError
 
 from regnexe.event.listener import AgentEventListener
 from regnexe.llm.model_provider import resolve_sub_agent_model
@@ -28,6 +29,41 @@ _CAPABILITY_TYPE_LABELS: dict[CapabilityType, str] = {
     CapabilityType.SKILL: "skill",
     CapabilityType.SUB_AGENT: "subagent",
 }
+
+
+class _UsageTally:
+    """Token usage of one run, in total and per capability (sub-agent) it delegated to."""
+
+    _FIELDS = ("input_tokens", "output_tokens", "total_tokens")
+
+    def __init__(self) -> None:
+        self.llm_calls = 0
+        self.total: dict[str, int] = {}
+        self.by_capability: dict[str, dict[str, int]] = {}
+
+    @classmethod
+    def _flatten(cls, usage: dict[str, Any]) -> dict[str, int]:
+        flat = {f: int(usage.get(f) or 0) for f in cls._FIELDS}
+        flat["cache_read_tokens"] = int((usage.get("input_token_details") or {}).get("cache_read") or 0)
+        flat["reasoning_tokens"] = int((usage.get("output_token_details") or {}).get("reasoning") or 0)
+        return flat
+
+    def add(self, usage: dict[str, Any], capability: str | None) -> dict[str, int]:
+        """Record one LLM call; returns its flattened usage."""
+        flat = self._flatten(usage)
+        self.llm_calls += 1
+        buckets = [self.total] + ([self.by_capability.setdefault(capability, {})] if capability else [])
+        for bucket in buckets:
+            for key, value in flat.items():
+                bucket[key] = bucket.get(key, 0) + value
+        return flat
+
+    @property
+    def has_usage(self) -> bool:
+        return bool(self.total.get("total_tokens") or self.total.get("input_tokens") or self.total.get("output_tokens"))
+
+    def summary(self) -> dict[str, Any]:
+        return {"llm_calls": self.llm_calls, **self.total, "by_capability": self.by_capability}
 
 
 def _run_sync(coro: Any) -> Any:
@@ -69,6 +105,8 @@ class RegnexeAgent:
         interrupt_on: dict[str, Any] | None,
         system_prompt: str | None,
         middleware: list[Any],
+        project_memory: str | None = None,
+        max_iterations: int | None = None,
     ) -> None:
         self._model = model
         self._marketplace = marketplace
@@ -79,6 +117,8 @@ class RegnexeAgent:
         self._interrupt_on = interrupt_on
         self._system_prompt = system_prompt
         self._middleware = middleware
+        self._project_memory = project_memory
+        self._max_iterations = max_iterations
         self._session_key = SessionKey()
         self._deep_agent: Any = None   # lazy-compiled deepagents graph
         self._built_version: int = -1  # marketplace.version the graph was built against
@@ -92,6 +132,10 @@ class RegnexeAgent:
     def marketplace(self) -> Marketplace:
         """Read-only access for callers that list or look up capabilities."""
         return self._marketplace
+
+    def list_capabilities(self, type: CapabilityType | None = None) -> list[CapabilityDescriptor]:
+        """Enabled capabilities, optionally only of one type (e.g. SKILL for a ``/skills`` list)."""
+        return [c for c in self._marketplace.search("") if type is None or c.type == type]
 
     # ------------------------------------------------------------------ public
 
@@ -288,7 +332,13 @@ class RegnexeAgent:
         log_goal: str,
     ) -> AgentResult:
         task_id = str(uuid.uuid4())
-        config = {"configurable": {"thread_id": thread_id}}
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        if self._max_iterations is not None:
+            # An iteration is one model call plus the tool calls it requests: 2 graph steps,
+            # after 1 step of setup. So n iterations need 2n + 1 steps (measured on deepagents
+            # 0.7.x): a run answering after n-1 tool rounds fits exactly, and a runaway loop
+            # executes n rounds and stops.
+            config["recursion_limit"] = 2 * self._max_iterations + 1
 
         if self._listener:
             await self._listener.dispatch("AGENT_STARTED", "RegnexeAgent", {"goal": log_goal, "task_id": task_id})
@@ -302,9 +352,10 @@ class RegnexeAgent:
         # run_id -- must stay local to this _run_graph() call, not on self, since
         # acancel() allows multiple ainvoke()/aresume() calls to run concurrently.
         in_flight: dict[str, dict[str, str]] = {}
+        tally = _UsageTally()
         try:
             async for event in deep_agent.astream_events(input_, config=config, version="v2"):
-                await self._dispatch(event, in_flight)
+                await self._dispatch(event, in_flight, tally)
 
             state = await deep_agent.aget_state(config)
             final_text = self._extract_final_text(state)
@@ -323,11 +374,25 @@ class RegnexeAgent:
             state = await deep_agent.aget_state(config)
             final_text = self._extract_final_text(state)
 
+        except GraphRecursionError as exc:
+            # The step budget (with_max_iterations) ran out. Steps so far are checkpointed, so
+            # a later call on the same session continues from where this stopped.
+            status = "max_iterations"
+            final_text = str(exc)
+
         except Exception as exc:
             status = "error"
             final_text = str(exc)
         finally:
             self._running_tasks.pop(thread_id, None)
+
+        metadata: dict[str, Any] = {}
+        if interrupt_payload:
+            metadata["interrupt"] = interrupt_payload
+        if tally.has_usage:
+            metadata["usage"] = tally.summary()
+            if self._listener:
+                await self._listener.dispatch("TASK_TOKEN_SUMMARY", "RegnexeAgent", tally.summary())
 
         if self._listener:
             await self._listener.dispatch("AGENT_COMPLETED", "RegnexeAgent", {"status": status})
@@ -337,7 +402,7 @@ class RegnexeAgent:
             final_text=final_text,
             task_id=task_id,
             thread_id=thread_id,
-            metadata={"interrupt": interrupt_payload} if interrupt_payload else {},
+            metadata=metadata,
         )
 
     def _get_or_create_agent(self) -> Any:
@@ -368,7 +433,7 @@ class RegnexeAgent:
             skills=self._wiring.sources or None,
             subagents=subagents or None,
             backend=self._wiring.backend,
-            system_prompt=system_prompt,
+            system_prompt=self._compose_system_prompt(system_prompt),
             checkpointer=self._checkpointer,
             store=self._store,
             middleware=self._middleware or None,
@@ -377,6 +442,15 @@ class RegnexeAgent:
             kwargs["interrupt_on"] = self._interrupt_on
 
         return create_deep_agent(**{k: v for k, v in kwargs.items() if v is not None})
+
+    def _compose_system_prompt(self, system_prompt: str | None) -> str | None:
+        """The caller's prompt plus the long-term project memory, which is always present
+        regardless of session (independent of the checkpointer's per-session history)."""
+        memory = (self._project_memory or "").strip()
+        if not memory:
+            return system_prompt
+        block = f"# Project memory\n\nLong-term instructions for this project; always follow them.\n\n{memory}"
+        return f"{system_prompt}\n\n{block}" if system_prompt else block
 
     @staticmethod
     def _warn_duplicate_skill_names(skills: list[CapabilityDescriptor]) -> None:
@@ -443,10 +517,16 @@ class RegnexeAgent:
             "Register it with with_plugin() or with_tool() first."
         )
 
-    async def _dispatch(self, event: dict[str, Any], in_flight: dict[str, dict[str, str]]) -> None:
+    async def _dispatch(
+        self, event: dict[str, Any], in_flight: dict[str, dict[str, str]], tally: _UsageTally,
+    ) -> None:
+        kind = event.get("event", "")
+        if kind == "on_chat_model_end":
+            self._record_usage(event, in_flight, tally)
+            if self._listener:
+                await self._dispatch_capability_usage(event, in_flight)
         if not self._listener:
             return
-        kind = event.get("event", "")
         name = event.get("name", "")
         data = event.get("data", {})
 
@@ -472,6 +552,27 @@ class RegnexeAgent:
 
             case "on_tool_end":
                 await self._dispatch_tool_end(event, in_flight)
+
+    @staticmethod
+    def _usage_of(event: dict[str, Any]) -> dict[str, Any]:
+        output = event.get("data", {}).get("output")
+        return getattr(output, "usage_metadata", None) or {}
+
+    def _record_usage(self, event: dict[str, Any], in_flight: dict[str, dict[str, str]], tally: _UsageTally) -> None:
+        usage = self._usage_of(event)
+        if not usage:
+            return
+        nested = self._nested_under(event.get("parent_ids", []), in_flight)
+        tally.add(usage, nested["name"] if nested else None)
+
+    async def _dispatch_capability_usage(self, event: dict[str, Any], in_flight: dict[str, dict[str, str]]) -> None:
+        """One event per LLM call made *inside* a sub-agent, attributed to that sub-agent."""
+        usage = self._usage_of(event)
+        nested = self._nested_under(event.get("parent_ids", []), in_flight)
+        if usage and nested:
+            await self._listener.dispatch("CAPABILITY_TOKEN_USAGE", nested["name"], {
+                "usage": usage, "capability_type": nested["type"],
+            })
 
     async def _dispatch_tool_start(self, event: dict[str, Any], in_flight: dict[str, dict[str, str]]) -> None:
         name = event.get("name", "")

@@ -16,6 +16,7 @@ class ConsoleEventListener(AbstractEventListener):
     - ``LLM_END``         → model response (+ token usage if show_token_usage=True)
     - ``TOOL_CALLED``     → tool invocation with input
     - ``TOOL_RESULT``     → tool result (truncated at 200 chars)
+    - ``TASK_TOKEN_SUMMARY`` → per-run token totals (only when the model reports usage)
     - ``AGENT_COMPLETED`` → footer banner with status
 
     Args:
@@ -88,6 +89,14 @@ class ConsoleEventListener(AbstractEventListener):
             case "TOOL_RESULT":
                 output = str(data.get("output", ""))
                 print(f"[TOOL  ■] {self._label(name, data)}  output={self._truncate(output, 200)}")
+
+            case "TASK_TOKEN_SUMMARY":
+                print(
+                    f"[TOKENS  ] calls={data.get('llm_calls', 0)} in={data.get('input_tokens', 0)} "
+                    f"out={data.get('output_tokens', 0)} total={data.get('total_tokens', 0)}"
+                )
+                for capability, usage in (data.get("by_capability") or {}).items():
+                    print(f"           └ {capability}: total={usage.get('total_tokens', 0)}")
 
             case "AGENT_COMPLETED":
                 status = data.get("status", "unknown")
