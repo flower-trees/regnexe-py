@@ -230,3 +230,86 @@ def test_list_capabilities_can_filter_by_type():
 
     assert {c.capability_id for c in agent.list_capabilities()} == {"ping", "helper"}
     assert [c.capability_id for c in agent.list_capabilities(CapabilityType.SKILL)] == ["helper"]
+
+
+# ---------------------------------------------------------------- todo list (write_todos)
+#
+# deepagents' own default middleware stack (Skills/Filesystem/SubAgent/Summarization/
+# PatchToolCalls/AsyncSubAgent) has no planning step at all -- confirmed by inspecting it
+# directly. with_todo_list() wires in LangChain's own TodoListMiddleware, the same
+# write_todos tool and guidance text Claude Code's own planning tool uses, rather than a
+# custom reimplementation.
+
+
+async def test_with_todo_list_registers_the_write_todos_tool():
+    model = ScriptedChatModel(responses=[ai("done")])
+    agent = RegnexeAgentBuilder().with_model(model).with_todo_list().build()
+
+    await agent.ainvoke("hello")
+
+    assert "write_todos" in model._bound
+
+
+async def test_without_with_todo_list_there_is_no_write_todos_tool():
+    model = ScriptedChatModel(responses=[ai("done")])
+    agent = RegnexeAgentBuilder().with_model(model).build()
+
+    await agent.ainvoke("hello")
+
+    assert "write_todos" not in model._bound
+
+
+async def test_with_todo_list_false_is_a_noop_same_as_never_calling_it():
+    model = ScriptedChatModel(responses=[ai("done")])
+    agent = RegnexeAgentBuilder().with_model(model).with_todo_list(False).build()
+
+    await agent.ainvoke("hello")
+
+    assert "write_todos" not in model._bound
+
+
+async def test_with_todo_list_injects_claude_code_style_guidance_by_default(recorder):
+    agent = (
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[ai("done")]))
+        .with_todo_list()
+        .with_event_listener(recorder)
+        .build()
+    )
+
+    await agent.ainvoke("hello")
+
+    prompt = system_prompt_of(recorder)
+    assert "write_todos" in prompt
+    assert "complex" in prompt.lower()
+
+
+async def test_with_todo_list_accepts_a_custom_system_prompt(recorder):
+    agent = (
+        RegnexeAgentBuilder()
+        .with_model(ScriptedChatModel(responses=[ai("done")]))
+        .with_todo_list(system_prompt="Always use todos, no exceptions.")
+        .with_event_listener(recorder)
+        .build()
+    )
+
+    await agent.ainvoke("hello")
+
+    assert "Always use todos, no exceptions." in system_prompt_of(recorder)
+
+
+async def test_with_todo_list_accepts_a_custom_tool_description():
+    """tool_description reaches the tool's own function-calling schema, not the system
+    prompt text, so ScriptedChatModel's name-only _bound capture can't see its content --
+    this just confirms the kwarg is accepted and the tool still ends up registered."""
+    model = ScriptedChatModel(responses=[ai("done")])
+    agent = (
+        RegnexeAgentBuilder()
+        .with_model(model)
+        .with_todo_list(tool_description="My custom todo tool description.")
+        .build()
+    )
+
+    await agent.ainvoke("hello")
+
+    assert "write_todos" in model._bound

@@ -327,6 +327,42 @@ class RegnexeAgentBuilder:
         self._max_iterations = max_iterations
         return self
 
+    def with_todo_list(
+        self,
+        enabled: bool = True,
+        *,
+        system_prompt: str | None = None,
+        tool_description: str | None = None,
+    ) -> Self:
+        """Give the agent a ``write_todos`` tool for self-directed planning on complex,
+        multi-step work.
+
+        This is LangChain's own ``TodoListMiddleware`` (``langchain.agents.middleware``) --
+        the same tool and system-prompt guidance Claude Code's own ``write_todos`` uses
+        ("use for 3+ step tasks, skip it for simple ones, mark steps done as you go, answer
+        in a separate message after your last write_todos call") -- not a reimplementation.
+        deepagents' default middleware stack has no planning step of its own (confirmed by
+        inspecting it directly: Skills/Filesystem/SubAgent/Summarization/PatchToolCalls/
+        AsyncSubAgent, nothing todo-shaped), so a simple request correctly gets no visible
+        planning phase unless this is added.
+
+        ``enabled=False`` is a no-op (not an error), so callers can wire this unconditionally
+        from a config flag -- ``builder.with_todo_list(config.agent.todo_list)`` -- without
+        an if/else at the call site. ``system_prompt``/``tool_description`` pass through to
+        ``TodoListMiddleware`` for callers who want to adjust its guidance; omitted, its own
+        (Claude-Code-equivalent) defaults are used.
+        """
+        if not enabled:
+            return self
+        from langchain.agents.middleware import TodoListMiddleware
+
+        kwargs: dict[str, Any] = {}
+        if system_prompt is not None:
+            kwargs["system_prompt"] = system_prompt
+        if tool_description is not None:
+            kwargs["tool_description"] = tool_description
+        return self.with_middleware(TodoListMiddleware(**kwargs))
+
     # ------------------------------------------------------------------ build
 
     def build(self) -> RegnexeAgent:
